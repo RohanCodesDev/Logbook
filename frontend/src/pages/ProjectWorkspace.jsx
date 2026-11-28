@@ -57,6 +57,7 @@ export default function ProjectWorkspace() {
 
   const [fieldBuilderOpen, setFieldBuilderOpen] = useState(false)
   const [editingFieldId, setEditingFieldId]     = useState(null)
+  const [fieldBuilderFormulaMode, setFieldBuilderFormulaMode] = useState(false)
 
   const [recordModalOpen, setRecordModalOpen]       = useState(false)
   const [editingRecord, setEditingRecord]           = useState(null)
@@ -751,8 +752,9 @@ export default function ProjectWorkspace() {
                 onAddColumn={handleAddField}
                 onDeleteField={handleDeleteField}
                 onReorderFields={handleReorderFields}
-                onCustomizeFields={(fieldId = null) => {
+                onCustomizeFields={(fieldId = null, formulaMode = false) => {
                   setEditingFieldId(fieldId)
+                  setFieldBuilderFormulaMode(Boolean(formulaMode))
                   setFieldBuilderOpen(true)
                 }}
                 onEditSection={(sec) => { setEditingSection(sec); setSectionModalOpen(true) }}
@@ -785,9 +787,12 @@ export default function ProjectWorkspace() {
         onClose={() => {
           setFieldBuilderOpen(false)
           setEditingFieldId(null)
+          setFieldBuilderFormulaMode(false)
         }}
         section={activeSection}
+        records={records}
         initialEditFieldId={editingFieldId}
+        initialFormulaMode={fieldBuilderFormulaMode}
         onAddField={handleAddField}
         onUpdateField={handleUpdateField}
         onDeleteField={handleDeleteField}
@@ -801,6 +806,7 @@ export default function ProjectWorkspace() {
           setDefaultEntryDate(null)
         }}
         section={activeSection}
+        records={records}
         initialRecord={editingRecord}
         defaultEntryDate={defaultEntryDate}
         modelFieldId={modelField?.id || null}

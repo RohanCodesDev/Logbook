@@ -1,3 +1,4 @@
+
 import pool from '../db/index.js';
 
 const VALID_TYPES = ['text', 'number', 'currency', 'date', 'select', 'textarea', 'checkbox', 'formula'];
@@ -18,11 +19,19 @@ export const toField = (row) => ({
 
 function sanitizeFormula(raw) {
   if (!raw || typeof raw !== 'object') return null;
+  const format = VALID_FORMATS.includes(raw.format) ? raw.format : 'currency';
+
+  if (typeof raw.expression === 'string' && raw.expression.trim()) {
+    const trimmed = raw.expression.trim();
+    const expr = trimmed.startsWith('=') ? trimmed : `=${trimmed}`;
+    if (expr.slice(1).trim().length === 0) return null;
+    return { expression: expr, format };
+  }
+
   const leftFieldId = Number(raw.leftFieldId);
   const rightFieldId = Number(raw.rightFieldId);
   if (!Number.isInteger(leftFieldId) || !Number.isInteger(rightFieldId)) return null;
   const operator = VALID_OPERATORS.includes(raw.operator) ? raw.operator : 'mul';
-  const format = VALID_FORMATS.includes(raw.format) ? raw.format : 'currency';
   return { leftFieldId, operator, rightFieldId, format };
 }
 
@@ -41,7 +50,7 @@ export const createField = async (req, res, next) => {
 
     const cleanFormula = fieldType === 'formula' ? sanitizeFormula(formula) : null;
     if (fieldType === 'formula' && !cleanFormula) {
-      return res.status(400).json({ success: false, message: 'Select two valid columns for a formula field' });
+      return res.status(400).json({ success: false, message: 'Provide a valid formula expression or select two columns' });
     }
 
     const { rows: orderRows } = await pool.query(
@@ -102,7 +111,7 @@ export const updateField = async (req, res, next) => {
     } else if (formula !== undefined) {
       nextFormula = sanitizeFormula(formula);
       if (!nextFormula) {
-        return res.status(400).json({ success: false, message: 'Select two valid columns for a formula field' });
+        return res.status(400).json({ success: false, message: 'Provide a valid formula expression or select two columns' });
       }
     }
 

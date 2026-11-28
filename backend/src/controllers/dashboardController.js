@@ -113,12 +113,18 @@ export const getDashboardStats = async (req, res, next) => {
     const projectById = new Map(projectRows.map((p) => [p.id, p]));
     const sectionById = new Map(sectionRows.map((sec) => [sec.id, sec]));
 
+    const recordsBySection = new Map();
+    for (const rec of recordRows) {
+      if (!recordsBySection.has(rec.section_id)) recordsBySection.set(rec.section_id, []);
+      recordsBySection.get(rec.section_id).push(rec);
+    }
+
     const projectBySection = new Map();
     const spendFieldBySection = new Map();
     for (const sec of sectionRows) {
       projectBySection.set(sec.id, sec.project_id);
       const secFields = fieldsBySection.get(sec.id) || [];
-      spendFieldBySection.set(sec.id, pickSpendField(secFields));
+      spendFieldBySection.set(sec.id, pickSpendField(secFields, recordsBySection.get(sec.id) || []));
     }
 
     const w = workspaceRows[0];

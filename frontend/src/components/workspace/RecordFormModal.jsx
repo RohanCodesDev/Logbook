@@ -1,14 +1,18 @@
 import { useState, useEffect, useRef } from 'react'
-import { Plus, Save, AlertTriangle, Loader2, CheckCircle2, Trash2, Copy, Calculator, Calendar } from 'lucide-react'
+import { Plus, Save, AlertTriangle, Loader2, CheckCircle2, Trash2, Copy, Calculator, Calendar, Pencil } from 'lucide-react'
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import InputField, { inputClass } from '../ui/InputField'
 import AnimatedDropdown from '../ui/animated-dropdown'
+import { FormulaAssistContent, insertAtInputCursor } from './FormulaAssistPopover'
 import {
   evaluateFormulaValue,
-  FORMULA_OPERATORS,
+  formatColumnFormulaLabel,
+  getCellFormulaInfo,
   getRecordDateKey,
   getTodayYmd,
+  isCellFormula,
+  parseNumericValue,
   toLocalYmd,
 } from '../../utils/sheetUtils'
 
@@ -20,6 +24,7 @@ export default function RecordFormModal({
   open,
   onClose,
   section,
+  records = [],
   initialRecord = null,
   defaultEntryDate = null,
   modelFieldId = null,
@@ -34,16 +39,23 @@ export default function RecordFormModal({
 
   const [entryDate, setEntryDate]         = useState(getTodayYmd())
   const [values, setValues]               = useState({})
+  const [editingFormulaIds, setEditingFormulaIds] = useState({})
   const [submitting, setSubmitting]       = useState(false)
   const [addNextSuccess, setAddNextSuccess] = useState(false)
   const [error, setError]                 = useState(null)
+  const fieldInputRefs                    = useRef({})
 
   const getInitialValues = () => {
     const init = {}
     for (const f of fields) {
-      if (f.fieldType === 'formula') continue
       const key = String(f.id)
       const existing = initialRecord?.data?.[key]
+      if (f.fieldType === 'formula') {
+        if (isCellFormula(existing)) {
+          init[key] = existing
+        }
+        continue
+      }
       if (existing !== undefined) {
         init[key] = existing
       } else if (modelFieldId && String(f.id) === String(modelFieldId) && defaultModelValue) {
@@ -63,7 +75,15 @@ export default function RecordFormModal({
     if (!open) return
     setError(null)
     setAddNextSuccess(false)
-    setValues(getInitialValues())
+    const init = getInitialValues()
+    setValues(init)
+    const activeOverrides = {}
+    for (const f of fields) {
+      if (f.fieldType === 'formula' && isCellFormula(init[String(f.id)])) {
+        activeOverrides[f.id] = true
+      }
+    }
+    setEditingFormulaIds(activeOverrides)
     setEntryDate(
       initialRecord
         ? getRecordDateKey(initialRecord, fields)
@@ -98,11 +118,29 @@ export default function RecordFormModal({
 
     const cleanData = {}
     for (const f of fields) {
-      if (f.fieldType === 'formula') continue
       const key = String(f.id)
       const raw = values[key]
-      if (f.fieldType === 'number' || f.fieldType === 'currency') {
-        cleanData[key] = raw === '' || raw === null || raw === undefined ? '' : Number(raw)
+      if (f.fieldType === 'formula') {
+        const trimmed = String(raw ?? '').trim()
+        if (!trimmed) continue
+        if (isCellFormula(trimmed)) {
+          cleanData[key] = trimmed
+        } else {
+          const n = parseNumericValue(trimmed)
+          cleanData[key] = n !== null ? `=${n}` : `=${trimmed}`
+        }
+        continue
+      }
+      if (isCellFormula(raw)) {
+        cleanData[key] = String(raw).trim()
+      } else if (f.fieldType === 'number' || f.fieldType === 'currency') {
+        const str = raw === null || raw === undefined ? '' : String(raw).trim()
+        if (!str) {
+          cleanData[key] = ''
+        } else {
+          const n = parseNumericValue(str)
+          cleanData[key] = n !== null ? n : str
+        }
       } else {
         cleanData[key] = raw
       }
@@ -220,11 +258,72 @@ export default function RecordFormModal({
             const isFirst = idx === 0
 
             if (f.fieldType === 'formula') {
-              const computed = evaluateFormulaValue(f, values, fields)
-              const sym = FORMULA_OPERATORS.find((o) => o.value === f.formula?.operator)?.symbol || '×'
-              const lName = fields.find((x) => x.id === Number(f.formula?.leftFieldId))?.name || '?'
-              const rName = fields.find((x) => x.id === Number(f.formula?.rightFieldId))?.name || '?'
+              const info = getCellFormulaInfo(f, values, fields)
+              const computed = info.value
+              const formulaSummary = formatColumnFormulaLabel(f, fields) || 'Formula'
               const isCurr = f.formula?.format === 'currency'
+              const isOverriding = Boolean(editingFormulaIds[f.id]) || isCellFormula(val)
+
+              if (isOverriding) {
+                return (
+                  <div
+                    key={f.id}
+                    className="p-3.5 rounded-xl bg-[#FEF6E9]/45 border border-[#E08A1E]/50 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                        <Calculator className="w-3.5 h-3.5 text-[#E08A1E]" />
+                        <span>{f.name} (Cell Override)</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleChange(f.id, '')
+                          setEditingFormulaIds((prev) => ({ ...prev, [f.id]: false }))
+                        }}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-[#C97814]"
+                      >
+                        Reset to Auto
+                      </button>
+                    </div>
+                    <input
+                      ref={(el) => { fieldInputRefs.current[f.id] = el }}
+                      type="text"
+                      className={`${inputClass} font-medium`}
+                      placeholder={`Auto: ${formulaSummary} (or type =...)`}
+                      value={val}
+                      onChange={(e) => handleChange(f.id, e.target.value)}
+                    />
+                    <div className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                      <FormulaAssistContent
+                        expr={val}
+                        field={f}
+                        allFields={fields}
+                        records={records}
+                        rowData={values}
+                        onInsertToken={(tok) => {
+                          const inputEl = fieldInputRefs.current[f.id]
+                          const { nextValue, caret } = insertAtInputCursor(inputEl, val, tok)
+                          handleChange(f.id, nextValue)
+                          requestAnimationFrame(() => {
+                            if (inputEl) {
+                              inputEl.focus()
+                              if (typeof inputEl.setSelectionRange === 'function') {
+                                inputEl.setSelectionRange(caret, caret)
+                              }
+                            }
+                          })
+                        }}
+                        onPrefillColumnFormula={(hint) => {
+                          handleChange(f.id, hint)
+                          requestAnimationFrame(() => fieldInputRefs.current[f.id]?.focus())
+                        }}
+                      />
+                    </div>
+                  </div>
+                )
+              }
+
               return (
                 <div
                   key={f.id}
@@ -236,16 +335,29 @@ export default function RecordFormModal({
                       <span className="truncate">{f.name}</span>
                     </p>
                     <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                      Auto: {lName} {sym} {rName}
+                      Auto: {formulaSummary}
                     </p>
                   </div>
-                  <p className="text-base font-bold text-[var(--text-primary)] tabular-nums flex-shrink-0">
-                    {computed === null
-                      ? '—'
-                      : isCurr
-                        ? `₹${computed.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-                        : computed.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                  </p>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <p className="text-base font-bold text-[var(--text-primary)] tabular-nums">
+                      {computed === null
+                        ? '—'
+                        : isCurr
+                          ? `₹${computed.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+                          : computed.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingFormulaIds((prev) => ({ ...prev, [f.id]: true }))
+                        requestAnimationFrame(() => fieldInputRefs.current[f.id]?.focus())
+                      }}
+                      title="Customize formula for this cell"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-[#C97814] hover:bg-[#FEF6E9] transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               )
             }
@@ -310,32 +422,151 @@ export default function RecordFormModal({
                     )}
                   </div>
                 ) : f.fieldType === 'currency' ? (
-                  <div className="relative flex items-center">
-                    <span className="absolute left-3.5 text-slate-400 font-bold text-sm pointer-events-none">
-                      ₹
-                    </span>
-                    <input
-                      ref={isFirst ? firstInputRef : null}
-                      type="number"
-                      step="any"
-                      inputMode="decimal"
-                      className={`${inputClass} pl-8 text-base font-semibold`}
-                      placeholder="0.00"
-                      value={val}
-                      onChange={(e) => handleChange(f.id, e.target.value)}
-                    />
+                  <div className="space-y-1.5">
+                    <div className="relative flex items-center">
+                      {isCellFormula(val) ? (
+                        <span className="absolute left-3.5 text-[#C97814] font-bold italic text-xs pointer-events-none">
+                          fx
+                        </span>
+                      ) : (
+                        <span className="absolute left-3.5 text-slate-400 font-bold text-sm pointer-events-none">
+                          ₹
+                        </span>
+                      )}
+                      <input
+                        ref={(el) => {
+                          fieldInputRefs.current[f.id] = el
+                          if (isFirst) firstInputRef.current = el
+                        }}
+                        type="text"
+                        inputMode={isCellFormula(val) ? 'text' : 'decimal'}
+                        className={`${inputClass} pl-8 pr-10 text-base font-semibold`}
+                        placeholder="0.00 or =formula"
+                        value={val}
+                        onChange={(e) => handleChange(f.id, e.target.value)}
+                      />
+                      {!isCellFormula(val) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = val ? `=${val}` : '='
+                            handleChange(f.id, next)
+                            requestAnimationFrame(() => fieldInputRefs.current[f.id]?.focus())
+                          }}
+                          title="Enter formula (=)"
+                          className="absolute right-2.5 px-1.5 py-0.5 rounded bg-[var(--bg-input)] hover:bg-[#1E242B] text-[#C97814] hover:text-[#F5BD6E] text-[10px] font-bold italic transition-colors"
+                        >
+                          fx
+                        </button>
+                      )}
+                    </div>
+                    {isCellFormula(val) ? (
+                      <div className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[#E08A1E]/40">
+                        <FormulaAssistContent
+                          expr={val}
+                          field={f}
+                          allFields={fields}
+                          records={records}
+                          rowData={values}
+                          compact
+                          onInsertToken={(tok) => {
+                            const inputEl = fieldInputRefs.current[f.id]
+                            const { nextValue, caret } = insertAtInputCursor(inputEl, val, tok)
+                            handleChange(f.id, nextValue)
+                            requestAnimationFrame(() => {
+                              if (inputEl) {
+                                inputEl.focus()
+                                if (typeof inputEl.setSelectionRange === 'function') {
+                                  inputEl.setSelectionRange(caret, caret)
+                                }
+                              }
+                            })
+                          }}
+                        />
+                      </div>
+                    ) : (() => {
+                      const rawStr = String(val ?? '').trim()
+                      if (!rawStr || !/[a-zA-Z₹/-]/.test(rawStr)) return null
+                      const detected = parseNumericValue(rawStr)
+                      if (detected === null) return null
+                      return (
+                        <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          Auto-detected: ₹{detected.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </p>
+                      )
+                    })()}
                   </div>
                 ) : f.fieldType === 'number' ? (
-                  <input
-                    ref={isFirst ? firstInputRef : null}
-                    type="number"
-                    step="any"
-                    inputMode="decimal"
-                    className={`${inputClass} text-base`}
-                    placeholder="0"
-                    value={val}
-                    onChange={(e) => handleChange(f.id, e.target.value)}
-                  />
+                  <div className="space-y-1.5">
+                    <div className="relative flex items-center">
+                      {isCellFormula(val) && (
+                        <span className="absolute left-3.5 text-[#C97814] font-bold italic text-xs pointer-events-none">
+                          fx
+                        </span>
+                      )}
+                      <input
+                        ref={(el) => {
+                          fieldInputRefs.current[f.id] = el
+                          if (isFirst) firstInputRef.current = el
+                        }}
+                        type="text"
+                        inputMode={isCellFormula(val) ? 'text' : 'decimal'}
+                        className={`${inputClass} ${isCellFormula(val) ? 'pl-9' : ''} pr-10 text-base`}
+                        placeholder="0 or =formula"
+                        value={val}
+                        onChange={(e) => handleChange(f.id, e.target.value)}
+                      />
+                      {!isCellFormula(val) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = val ? `=${val}` : '='
+                            handleChange(f.id, next)
+                            requestAnimationFrame(() => fieldInputRefs.current[f.id]?.focus())
+                          }}
+                          title="Enter formula (=)"
+                          className="absolute right-2.5 px-1.5 py-0.5 rounded bg-[var(--bg-input)] hover:bg-[#1E242B] text-[#C97814] hover:text-[#F5BD6E] text-[10px] font-bold italic transition-colors"
+                        >
+                          fx
+                        </button>
+                      )}
+                    </div>
+                    {isCellFormula(val) ? (
+                      <div className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[#E08A1E]/40">
+                        <FormulaAssistContent
+                          expr={val}
+                          field={f}
+                          allFields={fields}
+                          records={records}
+                          rowData={values}
+                          compact
+                          onInsertToken={(tok) => {
+                            const inputEl = fieldInputRefs.current[f.id]
+                            const { nextValue, caret } = insertAtInputCursor(inputEl, val, tok)
+                            handleChange(f.id, nextValue)
+                            requestAnimationFrame(() => {
+                              if (inputEl) {
+                                inputEl.focus()
+                                if (typeof inputEl.setSelectionRange === 'function') {
+                                  inputEl.setSelectionRange(caret, caret)
+                                }
+                              }
+                            })
+                          }}
+                        />
+                      </div>
+                    ) : (() => {
+                      const rawStr = String(val ?? '').trim()
+                      if (!rawStr || !/[a-zA-Z₹/-]/.test(rawStr)) return null
+                      const detected = parseNumericValue(rawStr)
+                      if (detected === null) return null
+                      return (
+                        <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          Auto-detected: {detected.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </p>
+                      )
+                    })()}
+                  </div>
                 ) : f.fieldType === 'date' ? (
                   <div className="space-y-1.5">
                     <input
@@ -363,14 +594,44 @@ export default function RecordFormModal({
                     </div>
                   </div>
                 ) : (
-                  <input
-                    ref={isFirst ? firstInputRef : null}
-                    type="text"
-                    className={inputClass}
-                    placeholder={`Enter ${f.name.toLowerCase()}...`}
-                    value={val}
-                    onChange={(e) => handleChange(f.id, e.target.value)}
-                  />
+                  <div className="space-y-1.5">
+                    <input
+                      ref={(el) => {
+                        fieldInputRefs.current[f.id] = el
+                        if (isFirst) firstInputRef.current = el
+                      }}
+                      type="text"
+                      className={inputClass}
+                      placeholder={`Enter ${f.name.toLowerCase()}...`}
+                      value={val}
+                      onChange={(e) => handleChange(f.id, e.target.value)}
+                    />
+                    {isCellFormula(val) && (
+                      <div className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[#E08A1E]/40">
+                        <FormulaAssistContent
+                          expr={val}
+                          field={f}
+                          allFields={fields}
+                          records={records}
+                          rowData={values}
+                          compact
+                          onInsertToken={(tok) => {
+                            const inputEl = fieldInputRefs.current[f.id]
+                            const { nextValue, caret } = insertAtInputCursor(inputEl, val, tok)
+                            handleChange(f.id, nextValue)
+                            requestAnimationFrame(() => {
+                              if (inputEl) {
+                                inputEl.focus()
+                                if (typeof inputEl.setSelectionRange === 'function') {
+                                  inputEl.setSelectionRange(caret, caret)
+                                }
+                              }
+                            })
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
                 )}
               </InputField>
             )

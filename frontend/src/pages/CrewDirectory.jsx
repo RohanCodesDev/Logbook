@@ -19,6 +19,7 @@ import {
   getProjects,
 } from '../services/api'
 import { useCachedQuery, invalidateQueryCache } from '../utils/queryCache'
+import { isCellFormula, evaluateCellFormulaDetailed, parsePlainNumeric } from '../utils/formulaEngine'
 
 const COLUMNS = [
   { key: 'name',           label: 'Person Name',    widthClass: 'min-w-[175px]', placeholder: 'Enter name...' },
@@ -98,11 +99,25 @@ function EditableCrewCell({
     }
     if (isRate) {
       const cleaned = String(nextVal || '').trim()
-      const nextRate = cleaned === '' ? null : Number(cleaned)
-      if (cleaned !== '' && (!Number.isFinite(nextRate) || nextRate < 0)) {
-        onValidationError?.('Enter a valid daily rate')
-        setDraft(rawVal)
-        return
+      let nextRate = null
+      if (cleaned !== '') {
+        if (isCellFormula(cleaned)) {
+          const res = evaluateCellFormulaDetailed(cleaned, {}, [])
+          if (!res.ok || res.value < 0) {
+            onValidationError?.(res.error || 'Enter a valid formula or daily rate')
+            setDraft(rawVal)
+            return
+          }
+          nextRate = Math.round(res.value * 100) / 100
+        } else {
+          nextRate = parsePlainNumeric(cleaned)
+          if (nextRate === null || nextRate < 0) {
+            onValidationError?.('Enter a valid daily rate')
+            setDraft(rawVal)
+            return
+          }
+          nextRate = Math.round(nextRate * 100) / 100
+        }
       }
       if (nextRate !== (member.wageRate ?? null)) {
         onSave(nextRate)
@@ -159,22 +174,41 @@ function EditableCrewCell({
       )
     }
 
+    const typingFormula = isRate && isCellFormula(draft)
+    const formulaPreview = typingFormula ? evaluateCellFormulaDetailed(draft, {}, []) : null
+    const textNumPreview = isRate && !typingFormula && /[a-zA-Z₹/-]/.test(draft) ? parsePlainNumeric(draft) : null
+
     return (
-      <div className="p-0.5">
+      <div className="p-0.5 relative">
         <input
           ref={inputRef}
-          type={column.key === 'phone' ? 'tel' : isRate ? 'number' : 'text'}
-          step={isRate ? 'any' : undefined}
-          inputMode={isRate ? 'decimal' : undefined}
+          type={column.key === 'phone' ? 'tel' : 'text'}
+          inputMode={isRate && !typingFormula ? 'decimal' : undefined}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => commit()}
           onKeyDown={handleKeyDown}
-          placeholder={column.placeholder}
+          placeholder={isRate ? '0 or =...' : column.placeholder}
           className={`w-full h-9 px-2.5 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center border border-[#E08A1E] rounded focus:outline-none ${
             column.key === 'phone' || isRate ? 'tabular-nums' : ''
           }`}
         />
+        {typingFormula && (
+          <div className="mt-0.5 text-[10px] font-semibold text-center tabular-nums">
+            {formulaPreview?.ok ? (
+              <span className="text-emerald-700">
+                = ₹{formulaPreview.value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+              </span>
+            ) : (
+              <span className="text-amber-700">{formulaPreview?.error || '...'}</span>
+            )}
+          </div>
+        )}
+        {!typingFormula && textNumPreview !== null && (
+          <div className="mt-0.5 text-[10px] font-semibold text-center text-emerald-700 tabular-nums">
+            = ₹{textNumPreview.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+          </div>
+        )}
       </div>
     )
   }
@@ -294,11 +328,25 @@ function BlankCrewRow({ projectOptions, focusSignal, onCreateRow, onValidationEr
     }
 
     const rateTrim = cur.wageRate.trim()
-    const parsedRate = rateTrim === '' ? null : Number(rateTrim)
-    if (rateTrim !== '' && (!Number.isFinite(parsedRate) || parsedRate < 0)) {
-      onValidationError?.('Enter a valid daily rate')
-      setActiveKey('wageRate')
-      return
+    let parsedRate = null
+    if (rateTrim !== '') {
+      if (isCellFormula(rateTrim)) {
+        const res = evaluateCellFormulaDetailed(rateTrim, {}, [])
+        if (!res.ok || res.value < 0) {
+          onValidationError?.(res.error || 'Enter a valid formula or daily rate')
+          setActiveKey('wageRate')
+          return
+        }
+        parsedRate = Math.round(res.value * 100) / 100
+      } else {
+        parsedRate = parsePlainNumeric(rateTrim)
+        if (parsedRate === null || parsedRate < 0) {
+          onValidationError?.('Enter a valid daily rate')
+          setActiveKey('wageRate')
+          return
+        }
+        parsedRate = Math.round(parsedRate * 100) / 100
+      }
     }
 
     savingRef.current = true
@@ -429,6 +477,7 @@ function BlankCrewRow({ projectOptions, focusSignal, onCreateRow, onValidationEr
         }
 
         const isRate = col.key === 'wageRate'
+        const typingRateFormula = isRate && isCellFormula(val)
         return (
           <td
             key={col.key}
@@ -438,9 +487,8 @@ function BlankCrewRow({ projectOptions, focusSignal, onCreateRow, onValidationEr
               <div className="p-0.5">
                 <input
                   ref={inputRef}
-                  type={col.key === 'phone' ? 'tel' : isRate ? 'number' : 'text'}
-                  step={isRate ? 'any' : undefined}
-                  inputMode={isRate ? 'decimal' : undefined}
+                  type={col.key === 'phone' ? 'tel' : 'text'}
+                  inputMode={isRate && !typingRateFormula ? 'decimal' : undefined}
                   value={val}
                   onChange={(e) => updateVal(col.key, e.target.value)}
                   onBlur={handleBlur}

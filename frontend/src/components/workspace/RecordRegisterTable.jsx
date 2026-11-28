@@ -15,18 +15,23 @@ import SortModal from './SortModal'
 import FilterModal from './FilterModal'
 import TotalsModal from './TotalsModal'
 import CsvImportModal from './CsvImportModal'
+import FormulaAssistPopover, { insertAtInputCursor } from './FormulaAssistPopover'
 import {
   CURRENCY_NAME_RE,
   evaluateFormulaValue,
   formatDateGroupMeta,
   formatHumanDate,
   formatPlainValue,
+  getCellFormulaInfo,
   getEffectiveCellValue,
   getRecordDateKey,
   getTodayYmd,
   groupRecordsByDate,
+  hasCurrencyMarker,
+  isCellFormula,
   isCurrencyField,
   isNumericColumn,
+  parseNumericValue,
   buildDisplayLabels,
   resolveSortKind,
   sortRecords,
@@ -34,7 +39,7 @@ import {
   computeSheetStats,
 } from '../../utils/sheetUtils'
 
-function getColumnWidthClass(fieldOrType) {
+function getColumnWidthClass(fieldOrType, records = null) {
   const fieldType = typeof fieldOrType === 'string' ? fieldOrType : fieldOrType?.fieldType
   if (fieldType === 'date') return 'w-[126px] min-w-[116px] max-w-[136px]'
   if (fieldType === 'checkbox') return 'w-[92px] min-w-[84px] max-w-[100px]'
@@ -42,7 +47,7 @@ function getColumnWidthClass(fieldOrType) {
     fieldType === 'number' ||
     fieldType === 'currency' ||
     fieldType === 'formula' ||
-    (typeof fieldOrType === 'object' && isNumericColumn(fieldOrType))
+    (typeof fieldOrType === 'object' && isNumericColumn(fieldOrType, records))
   ) {
     return 'w-[132px] min-w-[116px]'
   }
@@ -50,13 +55,13 @@ function getColumnWidthClass(fieldOrType) {
 }
 
 /**
- * Returns icon corresponding to column data type or semantic currency/number name
+ * Returns icon corresponding to column data type or auto-detected currency/number values
  */
-function getFieldIcon(field) {
+function getFieldIcon(field, records = null) {
   if (!field) return <Type className="w-3.5 h-3.5 text-slate-400" />
   if (field.fieldType === 'formula') return <Calculator className="w-3.5 h-3.5 text-[#C97814]" />
-  if (isCurrencyField(field)) return <IndianRupee className="w-3.5 h-3.5 text-emerald-600" />
-  if (field.fieldType === 'number') return <Hash className="w-3.5 h-3.5 text-blue-600" />
+  if (isCurrencyField(field, records)) return <IndianRupee className="w-3.5 h-3.5 text-emerald-600" />
+  if (field.fieldType === 'number' || isNumericColumn(field, records)) return <Hash className="w-3.5 h-3.5 text-blue-600" />
   if (field.fieldType === 'date') return <Calendar className="w-3.5 h-3.5 text-[#E08A1E]" />
   if (field.fieldType === 'select') return <List className="w-3.5 h-3.5 text-purple-600" />
   if (field.fieldType === 'checkbox') return <CheckSquare className="w-3.5 h-3.5 text-teal-600" />
@@ -64,9 +69,9 @@ function getFieldIcon(field) {
 }
 
 /**
- * Formats a field value cleanly for mobile cards & grid cells
+ * Formats a field value cleanly for mobile cards & grid cells (with per-cell formula badges)
  */
-function formatDisplayValue(field, value) {
+function formatDisplayValue(field, value, cellInfo = null, isCurrCol = false, isNumCol = false) {
   if (field.fieldType === 'checkbox') {
     const isChecked = Boolean(value)
     return (
@@ -82,6 +87,26 @@ function formatDisplayValue(field, value) {
       </span>
     )
   }
+
+  if (cellInfo?.isCellOverride && cellInfo?.error) {
+    return (
+      <span
+        title={`Formula Error: ${cellInfo.error} (${cellInfo.rawValue})`}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 text-red-600 text-xs font-bold border border-red-200"
+      >
+        #ERR
+      </span>
+    )
+  }
+
+  const fxBadge = cellInfo?.isCellOverride ? (
+    <span
+      title={`Cell Formula: ${cellInfo.rawValue}`}
+      className="ml-1 inline-flex items-center px-1 py-0 rounded bg-[#FEF6E9] text-[#C97814] border border-[#F5BD6E]/60 text-[9px] font-bold italic leading-tight align-middle"
+    >
+      fx
+    </span>
+  ) : null
 
   const hasValue = value !== undefined && value !== null && String(value).trim() !== ''
   if (!hasValue) {
@@ -101,10 +126,13 @@ function formatDisplayValue(field, value) {
     if (Number.isNaN(num)) return <span className="text-slate-300 text-xs font-normal">—</span>
     const isCurr = field.formula?.format === 'currency'
     return (
-      <span className="font-medium text-[#C97814] tabular-nums">
-        {isCurr
-          ? `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-          : num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+      <span className="inline-flex items-center font-medium text-[#C97814] tabular-nums">
+        <span>
+          {isCurr
+            ? `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+            : num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+        </span>
+        {fxBadge}
       </span>
     )
   }
@@ -113,8 +141,9 @@ function formatDisplayValue(field, value) {
     const num = Number(value)
     if (Number.isNaN(num)) return <span className="text-sm font-medium text-[var(--text-primary)]">{String(value)}</span>
     return (
-      <span className="font-medium text-[var(--text-primary)] tabular-nums">
-        ₹{num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+      <span className="inline-flex items-center font-medium text-[var(--text-primary)] tabular-nums">
+        <span>₹{num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+        {fxBadge}
       </span>
     )
   }
@@ -123,23 +152,38 @@ function formatDisplayValue(field, value) {
     const num = Number(value)
     if (Number.isNaN(num)) return <span className="text-sm font-medium text-[var(--text-primary)]">{String(value)}</span>
     return (
-      <span className="font-medium text-[var(--text-primary)] tabular-nums">
-        {num.toLocaleString('en-IN')}
+      <span className="inline-flex items-center font-medium text-[var(--text-primary)] tabular-nums">
+        <span>{num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+        {fxBadge}
       </span>
     )
   }
 
   if (
     field.fieldType === 'text' &&
-    CURRENCY_NAME_RE.test(field.name) &&
-    /^-?\d+(\.\d{1,2})?$/.test(String(value).trim())
+    (cellInfo?.isCellOverride || isNumCol || CURRENCY_NAME_RE.test(field.name) || hasCurrencyMarker(value))
   ) {
-    const num = Number(String(value).trim())
-    return (
-      <span className="font-medium text-[var(--text-primary)] tabular-nums">
-        ₹{num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-      </span>
-    )
+    const num = parseNumericValue(value)
+    if (num !== null) {
+      const showCurrency =
+        isCurrCol ||
+        CURRENCY_NAME_RE.test(field.name) ||
+        hasCurrencyMarker(cellInfo?.rawValue ?? value)
+      const enteredAsWords = typeof value === 'string' && /[a-zA-Z]/.test(value)
+      return (
+        <span
+          title={enteredAsWords && !cellInfo?.isCellOverride ? `Entered as: "${value}"` : undefined}
+          className="inline-flex items-center font-medium text-[var(--text-primary)] tabular-nums"
+        >
+          <span>
+            {showCurrency
+              ? `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+              : num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+          </span>
+          {fxBadge}
+        </span>
+      )
+    }
   }
 
   if (field.fieldType === 'select') {
@@ -150,32 +194,48 @@ function formatDisplayValue(field, value) {
     )
   }
 
-  return <span className="font-medium text-[var(--text-primary)] break-words">{String(value)}</span>
+  return (
+    <span className="inline-flex items-center font-medium text-[var(--text-primary)] break-words">
+      <span>{String(value)}</span>
+      {fxBadge}
+    </span>
+  )
 }
 
 /**
- * Fast inline cell editor / viewer for Excel Grid view (with Tab / Shift+Tab navigation)
+ * Fast inline cell editor / viewer for Excel Grid view (supports per-cell `=...` formulas + Tab nav)
  */
 function EditableCell({
   field,
+  allFields = [],
+  records = [],
+  rowData = {},
   value,
+  rawValue,
+  cellInfo = null,
   onSave,
-  onEditFormulaColumn,
   forceEdit = false,
   onStartEdit,
   onStopEdit,
   onTabNavigate,
 }) {
+  const isFormulaCol = field.fieldType === 'formula'
+  const initialInputText = isFormulaCol
+    ? (cellInfo?.isCellOverride ? String(rawValue ?? '') : '')
+    : (rawValue !== undefined && rawValue !== null ? String(rawValue) : '')
+
   const [localEditing, setLocalEditing] = useState(false)
-  const [tempVal, setTempVal] = useState(value ?? '')
+  const [tempVal, setTempVal] = useState(initialInputText)
   const inputRef = useRef(null)
   const tabbingRef = useRef(false)
 
   const isEditing = forceEdit || localEditing
 
   useEffect(() => {
-    setTempVal(value ?? '')
-  }, [value])
+    if (!isEditing) {
+      setTempVal(initialInputText)
+    }
+  }, [initialInputText, isEditing])
 
   useEffect(() => {
     if (isEditing && inputRef.current) {
@@ -185,21 +245,16 @@ function EditableCell({
     }
   }, [isEditing])
 
-  const isNumeric = isNumericColumn(field)
-
-  if (field.fieldType === 'formula') {
-    return (
-      <div
-        onClick={() => onEditFormulaColumn?.(field.id)}
-        title="Auto-calculated formula column (click to configure)"
-        className="w-full min-h-[42px] px-3 py-2 flex items-center justify-center text-center gap-2 cursor-pointer select-none text-sm bg-[#FEF6E9]/25 hover:bg-[#FEF6E9]/60 transition-colors tabular-nums"
-      >
-        {formatDisplayValue(field, value)}
-      </div>
-    )
-  }
+  const isNumeric = isNumericColumn(field, records)
+  const isCurrCol = isCurrencyField(field, records)
+  const supportsFormula =
+    isFormulaCol ||
+    field.fieldType === 'currency' ||
+    field.fieldType === 'number' ||
+    field.fieldType === 'text'
 
   const startEditing = () => {
+    setTempVal(initialInputText)
     setLocalEditing(true)
     onStartEdit?.()
   }
@@ -209,14 +264,35 @@ function EditableCell({
     onStopEdit?.()
   }
 
+  const normalizeCommitValue = (candidate) => {
+    const str = String(candidate ?? '').trim()
+    if (isFormulaCol) {
+      if (!str) return '' // clear override -> revert to column auto-formula
+      if (isCellFormula(str)) return str
+      const num = parseNumericValue(str)
+      return num !== null ? `=${num}` : `=${str}`
+    }
+    if (isCellFormula(str)) return str
+    if (field.fieldType === 'currency' || field.fieldType === 'number') {
+      if (str === '') return ''
+      const num = parseNumericValue(str)
+      return num !== null ? num : str
+    }
+    return candidate
+  }
+
   const commitChange = (nextVal, keepNavigating = false) => {
     if (!keepNavigating) {
       stopEditing()
     } else {
       setLocalEditing(false)
     }
-    const valToSave = nextVal !== undefined ? nextVal : tempVal
-    if (valToSave !== value) {
+    const rawCandidate = nextVal !== undefined ? nextVal : tempVal
+    const valToSave = normalizeCommitValue(rawCandidate)
+    const prevNormalized = isFormulaCol
+      ? (cellInfo?.isCellOverride ? String(rawValue ?? '') : '')
+      : (rawValue ?? '')
+    if (String(valToSave ?? '') !== String(prevNormalized ?? '')) {
       onSave(valToSave)
     }
   }
@@ -227,7 +303,7 @@ function EditableCell({
       commitChange()
     } else if (e.key === 'Escape') {
       e.preventDefault()
-      setTempVal(value ?? '')
+      setTempVal(initialInputText)
       stopEditing()
     } else if (e.key === 'Tab' && onTabNavigate) {
       e.preventDefault()
@@ -245,6 +321,19 @@ function EditableCell({
     commitChange()
   }
 
+  const handleInsertFormulaToken = (token) => {
+    const { nextValue, caret } = insertAtInputCursor(inputRef.current, tempVal, token)
+    setTempVal(nextValue)
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus()
+        if (typeof inputRef.current.setSelectionRange === 'function') {
+          inputRef.current.setSelectionRange(caret, caret)
+        }
+      }
+    })
+  }
+
   if (field.fieldType === 'checkbox') {
     const isChecked = Boolean(value)
     return (
@@ -252,7 +341,7 @@ function EditableCell({
         className="w-full h-full flex items-center justify-center p-2 cursor-pointer select-none"
         onClick={() => onSave(!isChecked)}
       >
-        {formatDisplayValue(field, value)}
+        {formatDisplayValue(field, value, cellInfo)}
       </div>
     )
   }
@@ -278,43 +367,6 @@ function EditableCell({
       )
     }
 
-    if (field.fieldType === 'currency' || (field.fieldType === 'text' && CURRENCY_NAME_RE.test(field.name))) {
-      return (
-        <div className="relative flex items-center w-full">
-          <span className="absolute left-2 text-xs font-bold text-slate-400 pointer-events-none">₹</span>
-          <input
-            ref={inputRef}
-            type="number"
-            step="any"
-            inputMode="decimal"
-            value={tempVal}
-            onChange={(e) => setTempVal(e.target.value)}
-            onBlur={handleBlur}
-            onKeyDown={handleKeyDown}
-            placeholder="0.00"
-            className="w-full h-10 pl-6 pr-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center tabular-nums border border-[#E08A1E] rounded focus:outline-none"
-          />
-        </div>
-      )
-    }
-
-    if (field.fieldType === 'number') {
-      return (
-        <input
-          ref={inputRef}
-          type="number"
-          step="any"
-          inputMode="decimal"
-          value={tempVal}
-          onChange={(e) => setTempVal(e.target.value)}
-          onBlur={handleBlur}
-          onKeyDown={handleKeyDown}
-          placeholder="0"
-          className="w-full h-10 px-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center tabular-nums border border-[#E08A1E] rounded focus:outline-none"
-        />
-      )
-    }
-
     if (field.fieldType === 'date') {
       return (
         <input
@@ -332,17 +384,89 @@ function EditableCell({
       )
     }
 
+    const isCurrencyStyle =
+      field.fieldType === 'currency' ||
+      (field.fieldType === 'text' && CURRENCY_NAME_RE.test(field.name)) ||
+      (isFormulaCol && field.formula?.format === 'currency')
+    const typingFormula = isCellFormula(tempVal)
+    const showAssist = supportsFormula && (typingFormula || isFormulaCol)
+
     return (
-      <input
-        ref={inputRef}
-        type="text"
-        value={tempVal}
-        onChange={(e) => setTempVal(e.target.value)}
-        onBlur={handleBlur}
-        onKeyDown={handleKeyDown}
-        placeholder="Type here..."
-        className="w-full h-10 px-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center border border-[#E08A1E] rounded focus:outline-none"
-      />
+      <div className="relative flex items-center w-full">
+        {typingFormula ? (
+          <span className="absolute left-2 text-[11px] font-bold italic text-[#C97814] pointer-events-none">
+            fx
+          </span>
+        ) : isCurrencyStyle ? (
+          <span className="absolute left-2 text-xs font-bold text-slate-400 pointer-events-none">₹</span>
+        ) : null}
+
+        <input
+          ref={inputRef}
+          type="text"
+          inputMode={isNumeric && !typingFormula ? 'decimal' : 'text'}
+          value={tempVal}
+          onChange={(e) => setTempVal(e.target.value)}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyDown}
+          placeholder={
+            isFormulaCol
+              ? 'Auto (or type =...)'
+              : isCurrencyStyle
+                ? '0.00 or =...'
+                : field.fieldType === 'number'
+                  ? '0 or =...'
+                  : 'Type here...'
+          }
+          className={`w-full h-10 ${
+            typingFormula || isCurrencyStyle ? 'pl-6' : 'pl-2'
+          } ${
+            supportsFormula && !typingFormula ? 'pr-7' : 'pr-2'
+          } bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center ${
+            isNumeric ? 'tabular-nums' : ''
+          } border border-[#E08A1E] rounded focus:outline-none`}
+        />
+
+        {supportsFormula && !typingFormula && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const next = tempVal && !isCellFormula(tempVal) ? `=${tempVal}` : '='
+              setTempVal(next)
+              requestAnimationFrame(() => inputRef.current?.focus())
+            }}
+            title="Write cell formula (=)"
+            className="absolute right-1.5 px-1 py-0.5 rounded bg-white/80 hover:bg-[#1E242B] text-[#C97814] hover:text-[#F5BD6E] text-[10px] font-bold italic border border-[#F5BD6E]/60 transition-colors"
+          >
+            fx
+          </button>
+        )}
+
+        <FormulaAssistPopover
+          open={showAssist}
+          anchorRef={inputRef}
+          expr={tempVal}
+          field={field}
+          allFields={allFields}
+          records={records}
+          rowData={rowData}
+          onInsertToken={handleInsertFormulaToken}
+          onResetOverride={
+            isFormulaCol && cellInfo?.isCellOverride
+              ? () => {
+                  setTempVal('')
+                  commitChange('')
+                }
+              : null
+          }
+          onPrefillColumnFormula={(hint) => {
+            setTempVal(hint)
+            requestAnimationFrame(() => inputRef.current?.focus())
+          }}
+        />
+      </div>
     )
   }
 
@@ -350,17 +474,26 @@ function EditableCell({
     <div
       onClick={startEditing}
       tabIndex={0}
+      title={
+        cellInfo?.isCellOverride
+          ? `Cell formula: ${cellInfo.rawValue} (click to edit)`
+          : isFormulaCol
+            ? 'Auto-calculated column (click to enter custom cell formula)'
+            : 'Click to edit (start with = for formulas)'
+      }
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           startEditing()
         }
       }}
-      className={`w-full min-h-[42px] px-3 py-2 flex items-center justify-center text-center cursor-pointer transition-colors select-none text-sm font-medium rounded hover:bg-[#FEF6E9]/70 text-[var(--text-primary)] ${
-        isNumeric ? 'tabular-nums' : ''
-      }`}
+      className={`w-full min-h-[42px] px-3 py-2 flex items-center justify-center text-center cursor-pointer transition-colors select-none text-sm font-medium rounded ${
+        isFormulaCol
+          ? 'bg-[#FEF6E9]/25 hover:bg-[#FEF6E9]/60'
+          : 'hover:bg-[#FEF6E9]/70 text-[var(--text-primary)]'
+      } ${isNumeric ? 'tabular-nums' : ''}`}
     >
-      {formatDisplayValue(field, value)}
+      {formatDisplayValue(field, value, cellInfo, isCurrCol, isNumeric)}
     </div>
   )
 }
@@ -370,6 +503,7 @@ function EditableCell({
  */
 function ColumnHeaderCell({
   field,
+  records = [],
   index,
   totalCount,
   displayLabel,
@@ -385,7 +519,7 @@ function ColumnHeaderCell({
   const [menuOpen, setMenuOpen] = useState(false)
   const triggerRef = useRef(null)
 
-  const effectiveKind = resolveSortKind(field, 'auto')
+  const effectiveKind = resolveSortKind(field, 'auto', records)
   const ascLabel = effectiveKind === 'numeric'
     ? 'Sort Low → High'
     : effectiveKind === 'date'
@@ -403,7 +537,7 @@ function ColumnHeaderCell({
 
   return (
     <th
-      className={`group/th relative px-2.5 py-2.5 border-r border-[var(--border-grid)] uppercase tracking-wide text-xs sm:text-[13px] font-bold text-slate-850 text-[var(--text-primary)] whitespace-nowrap select-none ${getColumnWidthClass(field)}`}
+      className={`group/th relative px-2.5 py-2.5 border-r border-[var(--border-grid)] uppercase tracking-wide text-xs sm:text-[13px] font-bold text-slate-850 text-[var(--text-primary)] whitespace-nowrap select-none ${getColumnWidthClass(field, records)}`}
     >
       <div className="grid grid-cols-[1.25rem_minmax(0,1fr)_1.25rem] items-center gap-1">
         <span aria-hidden="true" className="w-5" />
@@ -414,7 +548,7 @@ function ColumnHeaderCell({
           className="justify-self-center inline-flex items-center justify-center gap-1.5 min-w-0 max-w-full hover:text-[#C97814] transition-colors text-center"
           title="Click to sort by this column"
         >
-          {getFieldIcon(field)}
+          {getFieldIcon(field, records)}
           <span className="truncate font-bold tracking-tight">{displayLabel}</span>
           {field.isRequired && <span className="text-red-500 text-xs font-bold">*</span>}
           {activeSort?.direction === 'asc' && (
@@ -484,8 +618,18 @@ function ColumnHeaderCell({
 
         <div className="my-1 border-t border-[var(--border-subtle)]" />
 
+        {(field.fieldType === 'formula' || field.fieldType === 'number' || field.fieldType === 'currency' || field.fieldType === 'text') && (
+          <AnimatedMenuItem
+            onClick={() => onEditField(field.id, true)}
+            className="text-[#C97814] hover:bg-[#FEF6E9]"
+          >
+            <Calculator className="w-3.5 h-3.5 text-[#E08A1E]" />
+            <span>{field.fieldType === 'formula' ? 'Edit Column Formula' : 'Set Column Formula'}</span>
+          </AnimatedMenuItem>
+        )}
+
         <AnimatedMenuItem
-          onClick={() => onEditField(field.id)}
+          onClick={() => onEditField(field.id, false)}
           className="text-slate-700 hover:bg-[var(--bg-input)]"
         >
           <Pencil className="w-3.5 h-3.5 text-slate-400" />
@@ -691,7 +835,7 @@ function PinnedAddColumnButton({
               type="button"
               onClick={() => {
                 onCancel()
-                onOpenFullBuilder()
+                onOpenFullBuilder(null, true)
               }}
               className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#C97814] transition-colors"
             >
@@ -721,6 +865,7 @@ function PinnedAddColumnButton({
 function BlankEntryRow({
   fields,
   allFields,
+  records = [],
   entryDate,
   showSerial,
   modelPrefill = null,
@@ -763,13 +908,25 @@ function BlankEntryRow({
   const prepareData = (raw) => {
     const clean = {}
     for (const f of fields) {
-      if (f.fieldType === 'formula') continue
       const key = String(f.id)
       const val = raw[key]
+      if (f.fieldType === 'formula') {
+        const trimmed = String(val ?? '').trim()
+        if (!trimmed) continue
+        if (isCellFormula(trimmed)) {
+          clean[key] = trimmed
+        } else {
+          const n = parseNumericValue(trimmed)
+          clean[key] = n !== null ? `=${n}` : `=${trimmed}`
+        }
+        continue
+      }
       if (val === undefined || val === null || val === '') continue
-      if (f.fieldType === 'number' || f.fieldType === 'currency') {
-        const n = Number(val)
-        clean[key] = Number.isNaN(n) ? val : n
+      if (isCellFormula(val)) {
+        clean[key] = String(val).trim()
+      } else if (f.fieldType === 'number' || f.fieldType === 'currency') {
+        const n = parseNumericValue(val)
+        clean[key] = n !== null ? n : val
       } else {
         clean[key] = val
       }
@@ -884,21 +1041,31 @@ function BlankEntryRow({
         const key = String(f.id)
         const val = draftData[key] ?? ''
         const isEditingCell = activeFieldId === f.id
-        const isNumeric = isNumericColumn(f)
+        const isNumeric = isNumericColumn(f, records)
+        const isCurrCol = isCurrencyField(f, records)
+        const isFormulaCol = f.fieldType === 'formula'
+        const supportsFormula =
+          isFormulaCol ||
+          f.fieldType === 'currency' ||
+          f.fieldType === 'number' ||
+          f.fieldType === 'text'
 
-        if (f.fieldType === 'formula') {
-          const previewVal = hasAnyValue(draftData)
-            ? evaluateFormulaValue(f, draftData, allFields)
+        if (isFormulaCol && !isEditingCell) {
+          const hasOverride = isCellFormula(val)
+          const previewInfo = hasAnyValue(draftData)
+            ? getCellFormulaInfo(f, draftData, allFields)
             : null
+          const previewVal = previewInfo?.value ?? null
           return (
             <td
               key={f.id}
-              onClick={() => firstEditableFieldId && setActiveFieldId(firstEditableFieldId)}
+              onClick={() => setActiveFieldId(f.id)}
+              title="Click to enter a custom formula for this cell"
               className={`p-0 border-r border-[var(--border-grid)] whitespace-nowrap align-middle cursor-pointer ${getColumnWidthClass(f)}`}
             >
-              <div className="w-full min-h-[38px] px-3 py-1.5 flex items-center justify-center text-center text-sm tabular-nums">
+              <div className="w-full min-h-[38px] px-3 py-1.5 flex items-center justify-center text-center text-sm tabular-nums hover:bg-[#FEF6E9]/60 transition-colors">
                 {previewVal !== null && previewVal !== undefined ? (
-                  formatDisplayValue(f, previewVal)
+                  formatDisplayValue(f, previewVal, hasOverride ? previewInfo : null)
                 ) : (
                   <span className="text-slate-300 text-xs">—</span>
                 )}
@@ -923,6 +1090,16 @@ function BlankEntryRow({
             </td>
           )
         }
+
+        const blankCellInfo = !isEditingCell && isCellFormula(val)
+          ? getCellFormulaInfo(f, draftData, allFields)
+          : null
+
+        const typingFormula = isCellFormula(val)
+        const isCurrencyStyle =
+          f.fieldType === 'currency' ||
+          (f.fieldType === 'text' && CURRENCY_NAME_RE.test(f.name)) ||
+          (isFormulaCol && f.formula?.format === 'currency')
 
         return (
           <td
@@ -954,35 +1131,6 @@ function BlankEntryRow({
                   ]}
                   buttonClassName="h-9 px-2 py-1 rounded bg-[#FEF6E9] border-[#E08A1E] text-sm"
                 />
-              ) : f.fieldType === 'currency' || (f.fieldType === 'text' && CURRENCY_NAME_RE.test(f.name)) ? (
-                <div className="relative flex items-center w-full">
-                  <span className="absolute left-2 text-xs font-bold text-slate-400 pointer-events-none">₹</span>
-                  <input
-                    ref={inputRef}
-                    type="number"
-                    step="any"
-                    inputMode="decimal"
-                    value={val}
-                    onChange={(e) => updateDraftValue(f.id, e.target.value)}
-                    onBlur={handleCellBlur}
-                    onKeyDown={(e) => handleKeyDown(f, e)}
-                    placeholder="0.00"
-                    className="w-full h-9 pl-6 pr-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-semibold text-center tabular-nums border border-[#E08A1E] rounded focus:outline-none"
-                  />
-                </div>
-              ) : f.fieldType === 'number' ? (
-                <input
-                  ref={inputRef}
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  value={val}
-                  onChange={(e) => updateDraftValue(f.id, e.target.value)}
-                  onBlur={handleCellBlur}
-                  onKeyDown={(e) => handleKeyDown(f, e)}
-                  placeholder="0"
-                  className="w-full h-9 px-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center tabular-nums border border-[#E08A1E] rounded focus:outline-none"
-                />
               ) : f.fieldType === 'date' ? (
                 <input
                   ref={inputRef}
@@ -994,16 +1142,92 @@ function BlankEntryRow({
                   className="w-full h-9 px-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center border border-[#E08A1E] rounded focus:outline-none"
                 />
               ) : (
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={val}
-                  onChange={(e) => updateDraftValue(f.id, e.target.value)}
-                  onBlur={handleCellBlur}
-                  onKeyDown={(e) => handleKeyDown(f, e)}
-                  placeholder={`Enter ${f.name}...`}
-                  className="w-full h-9 px-2 bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center border border-[#E08A1E] rounded focus:outline-none"
-                />
+                <div className="relative flex items-center w-full">
+                  {typingFormula ? (
+                    <span className="absolute left-2 text-[11px] font-bold italic text-[#C97814] pointer-events-none">
+                      fx
+                    </span>
+                  ) : isCurrencyStyle ? (
+                    <span className="absolute left-2 text-xs font-bold text-slate-400 pointer-events-none">₹</span>
+                  ) : null}
+
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    inputMode={isNumeric && !typingFormula ? 'decimal' : 'text'}
+                    value={val}
+                    onChange={(e) => updateDraftValue(f.id, e.target.value)}
+                    onBlur={handleCellBlur}
+                    onKeyDown={(e) => handleKeyDown(f, e)}
+                    placeholder={
+                      isFormulaCol
+                        ? 'Auto (or =...)'
+                        : isCurrencyStyle
+                          ? '0.00 or =...'
+                          : f.fieldType === 'number'
+                            ? '0 or =...'
+                            : `Enter ${f.name}...`
+                    }
+                    className={`w-full h-9 ${
+                      typingFormula || isCurrencyStyle ? 'pl-6' : 'pl-2'
+                    } ${
+                      supportsFormula && !typingFormula ? 'pr-7' : 'pr-2'
+                    } bg-[#FEF6E9] text-[var(--text-primary)] text-sm font-medium text-center ${
+                      isNumeric ? 'tabular-nums' : ''
+                    } border border-[#E08A1E] rounded focus:outline-none`}
+                  />
+
+                  {supportsFormula && !typingFormula && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        const next = val && !isCellFormula(val) ? `=${val}` : '='
+                        updateDraftValue(f.id, next)
+                        requestAnimationFrame(() => inputRef.current?.focus())
+                      }}
+                      title="Write cell formula (=)"
+                      className="absolute right-1.5 px-1 py-0.5 rounded bg-white/80 hover:bg-[#1E242B] text-[#C97814] hover:text-[#F5BD6E] text-[10px] font-bold italic border border-[#F5BD6E]/60 transition-colors"
+                    >
+                      fx
+                    </button>
+                  )}
+
+                  <FormulaAssistPopover
+                    open={supportsFormula && (typingFormula || isFormulaCol)}
+                    anchorRef={inputRef}
+                    expr={val}
+                    field={f}
+                    allFields={allFields}
+                    records={records}
+                    rowData={draftData}
+                    onInsertToken={(token) => {
+                      const { nextValue, caret } = insertAtInputCursor(inputRef.current, val, token)
+                      updateDraftValue(f.id, nextValue)
+                      requestAnimationFrame(() => {
+                        if (inputRef.current) {
+                          inputRef.current.focus()
+                          if (typeof inputRef.current.setSelectionRange === 'function') {
+                            inputRef.current.setSelectionRange(caret, caret)
+                          }
+                        }
+                      })
+                    }}
+                    onResetOverride={
+                      isFormulaCol && isCellFormula(val)
+                        ? () => {
+                            updateDraftValue(f.id, '')
+                            setActiveFieldId(null)
+                          }
+                        : null
+                    }
+                    onPrefillColumnFormula={(hint) => {
+                      updateDraftValue(f.id, hint)
+                      requestAnimationFrame(() => inputRef.current?.focus())
+                    }}
+                  />
+                </div>
               )
             ) : (
               <div
@@ -1014,7 +1238,7 @@ function BlankEntryRow({
                 }`}
               >
                 {val !== '' && val !== undefined ? (
-                  formatDisplayValue(f, val)
+                  formatDisplayValue(f, blankCellInfo ? blankCellInfo.value : val, blankCellInfo, isCurrCol, isNumeric)
                 ) : modelPrefill?.fieldId && f.id === modelPrefill.fieldId && modelPrefill.value ? (
                   <span className="text-[#C97814]/80 font-medium">{modelPrefill.value}</span>
                 ) : f.id === firstEditableFieldId ? (
@@ -1168,10 +1392,13 @@ function MobileEntryCard({
     (f) => f.id !== headlineField?.id && f.id !== amountField?.id
   )
 
-  const headlineVal = getEffectiveCellValue(headlineField, record.data, fields)
+  const headlineInfo = getCellFormulaInfo(headlineField, record.data, fields)
+  const headlineVal = headlineInfo.value
   const hasHeadline = headlineVal !== undefined && headlineVal !== null && String(headlineVal).trim() !== ''
-  const amountVal = amountField ? getEffectiveCellValue(amountField, record.data, fields) : null
-  const canInlineEditAmount = Boolean(amountField && amountField.fieldType !== 'formula' && onInlineUpdate)
+  const amountInfo = amountField ? getCellFormulaInfo(amountField, record.data, fields) : null
+  const amountVal = amountInfo ? amountInfo.value : null
+  const amountRawVal = amountField ? record.data?.[String(amountField.id)] : undefined
+  const canInlineEditAmount = Boolean(amountField && onInlineUpdate)
 
   useEffect(() => {
     if (editingAmount && amountInputRef.current) {
@@ -1184,8 +1411,25 @@ function MobileEntryCard({
     setEditingAmount(false)
     if (!amountField || !onInlineUpdate) return
     const nextRaw = amountDraft.trim()
-    const nextVal = nextRaw === '' ? '' : Number(nextRaw)
-    if (Number.isNaN(nextVal)) return
+    let nextVal
+    if (amountField.fieldType === 'formula') {
+      if (!nextRaw) nextVal = ''
+      else if (isCellFormula(nextRaw)) nextVal = nextRaw
+      else {
+        const n = parseNumericValue(nextRaw)
+        nextVal = n !== null ? `=${n}` : `=${nextRaw}`
+      }
+    } else if (isCellFormula(nextRaw)) {
+      nextVal = nextRaw
+    } else if (nextRaw === '') {
+      nextVal = ''
+    } else if (amountField.fieldType === 'number' || amountField.fieldType === 'currency') {
+      const n = parseNumericValue(nextRaw)
+      if (n === null) return
+      nextVal = n
+    } else {
+      nextVal = nextRaw
+    }
     if (nextVal !== record.data?.[String(amountField.id)]) {
       onInlineUpdate(record.id, {
         ...(record.data || {}),
@@ -1224,7 +1468,7 @@ function MobileEntryCard({
           {headlineField && (
             <div className="text-sm font-medium text-[var(--text-primary)] truncate pt-0.5">
               {hasHeadline
-                ? formatDisplayValue(headlineField, headlineVal)
+                ? formatDisplayValue(headlineField, headlineVal, headlineInfo)
                 : <span className="text-slate-300 font-normal">Untitled entry</span>}
             </div>
           )}
@@ -1236,7 +1480,11 @@ function MobileEntryCard({
             onClick={(e) => {
               if (!canInlineEditAmount) return
               e.stopPropagation()
-              setAmountDraft(amountVal ?? '')
+              setAmountDraft(
+                amountField.fieldType === 'formula'
+                  ? (amountInfo?.isCellOverride ? String(amountRawVal ?? '') : '')
+                  : String(amountRawVal ?? '')
+              )
               setEditingAmount(true)
             }}
           >
@@ -1246,9 +1494,9 @@ function MobileEntryCard({
             {editingAmount ? (
               <input
                 ref={amountInputRef}
-                type="number"
-                step="any"
+                type="text"
                 inputMode="decimal"
+                placeholder={amountField.fieldType === 'formula' ? 'Auto or =...' : '0 or =...'}
                 value={amountDraft}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => setAmountDraft(e.target.value)}
@@ -1262,16 +1510,16 @@ function MobileEntryCard({
                     setEditingAmount(false)
                   }
                 }}
-                className="mt-0.5 w-24 h-7 px-2 text-right text-sm font-medium bg-[#FEF6E9] border border-[#E08A1E] rounded-lg focus:outline-none tabular-nums"
+                className="mt-0.5 w-28 h-7 px-2 text-right text-sm font-medium bg-[#FEF6E9] border border-[#E08A1E] rounded-lg focus:outline-none tabular-nums"
               />
             ) : (
               <div
-                title={canInlineEditAmount ? 'Tap to quick-edit value' : undefined}
+                title={canInlineEditAmount ? 'Tap to quick-edit value or formula (=)' : undefined}
                 className={`text-sm font-medium text-[var(--text-primary)] ${
                   canInlineEditAmount ? 'px-1.5 py-0.5 -mr-1.5 rounded-md hover:bg-[#FEF6E9] transition-colors' : ''
                 }`}
               >
-                {formatDisplayValue(amountField, amountVal)}
+                {formatDisplayValue(amountField, amountVal, amountInfo)}
               </div>
             )}
           </div>
@@ -1281,7 +1529,8 @@ function MobileEntryCard({
       {remainingFields.length > 0 && (
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-2.5 border-t border-[var(--border-subtle)]">
           {remainingFields.map((f) => {
-            const val = getEffectiveCellValue(f, record.data, fields)
+            const info = getCellFormulaInfo(f, record.data, fields)
+            const val = info.value
             const isCheckbox = f.fieldType === 'checkbox' && Boolean(onInlineUpdate)
             return (
               <div
@@ -1300,7 +1549,7 @@ function MobileEntryCard({
                   {displayLabels[f.id]}
                 </p>
                 <div className="text-xs font-medium text-[var(--text-primary)] mt-0.5 truncate">
-                  {formatDisplayValue(f, val)}
+                  {formatDisplayValue(f, val, info)}
                 </div>
               </div>
             )
@@ -1652,14 +1901,14 @@ export default function RecordRegisterTable({
   }
 
   const cycleFooterMode = useCallback((field) => {
-    const isNum = isNumericColumn(field)
+    const isNum = isNumericColumn(field, processedRecords)
     if (!isNum) return
     setFooterAggMode((prev) => {
       const cur = prev[field.id] || 'sum'
       const next = cur === 'sum' ? 'avg' : cur === 'avg' ? 'count' : 'sum'
       return { ...prev, [field.id]: next }
     })
-  }, [])
+  }, [processedRecords])
 
   const handlePrintSheet = () => {
     if (effectiveView === 'cards') {
@@ -2282,6 +2531,7 @@ export default function RecordRegisterTable({
                           <ColumnHeaderCell
                             key={f.id}
                             field={f}
+                            records={records}
                             index={idx}
                             totalCount={visibleFields.length}
                             displayLabel={displayLabels[f.id]}
@@ -2296,7 +2546,7 @@ export default function RecordRegisterTable({
                               setFilterSeedFieldId(fid)
                               setFilterModalOpen(true)
                             }}
-                            onEditField={(fid) => onCustomizeFields(fid)}
+                            onEditField={(fid, formulaMode = false) => onCustomizeFields(fid, formulaMode)}
                             onMoveField={handleMoveField}
                             onDeleteField={onDeleteField}
                           />
@@ -2310,7 +2560,7 @@ export default function RecordRegisterTable({
                           onOpen={openQuickAddColumn}
                           onCancel={() => setAddingColumn(false)}
                           onCreateColumn={(payload) => onAddColumn?.(payload)}
-                          onOpenFullBuilder={() => onCustomizeFields(null)}
+                          onOpenFullBuilder={(fid = null, formulaMode = false) => onCustomizeFields(fid, formulaMode)}
                         />
                       </th>
                     </tr>
@@ -2410,14 +2660,21 @@ export default function RecordRegisterTable({
                                   const isCellFocused =
                                     activeGridCell?.recordId === rec.id &&
                                     activeGridCell?.fieldId === f.id
+                                  const rawVal = rec.data?.[String(f.id)]
+                                  const cellInfo = getCellFormulaInfo(f, rec.data, fields)
                                   return (
                                     <td
                                       key={f.id}
-                                      className={`p-0 border-r border-[var(--border-grid)] whitespace-nowrap align-middle ${getColumnWidthClass(f)}`}
+                                      className={`p-0 border-r border-[var(--border-grid)] whitespace-nowrap align-middle ${getColumnWidthClass(f, records)}`}
                                     >
                                       <EditableCell
                                         field={f}
-                                        value={getEffectiveCellValue(f, rec.data, fields)}
+                                        allFields={fields}
+                                        records={records}
+                                        rowData={rec.data}
+                                        value={cellInfo.value}
+                                        rawValue={rawVal}
+                                        cellInfo={cellInfo}
                                         forceEdit={isCellFocused}
                                         onStartEdit={() => setActiveGridCell({ recordId: rec.id, fieldId: f.id })}
                                         onStopEdit={() =>
@@ -2481,6 +2738,7 @@ export default function RecordRegisterTable({
                             <BlankEntryRow
                               fields={visibleFields}
                               allFields={fields}
+                              records={records}
                               entryDate={group.dateKey}
                               showSerial={true}
                               modelPrefill={modelPrefill}
@@ -2578,6 +2836,7 @@ export default function RecordRegisterTable({
         open={sortModalOpen}
         onClose={() => setSortModalOpen(false)}
         fields={fields}
+        records={records}
         displayLabels={displayLabels}
         sortLevels={
           sortSeedFieldId && !sortLevels.length
@@ -2591,6 +2850,7 @@ export default function RecordRegisterTable({
         open={filterModalOpen}
         onClose={() => setFilterModalOpen(false)}
         fields={fields}
+        records={records}
         displayLabels={displayLabels}
         filters={columnFilters}
         initialFieldId={filterSeedFieldId}

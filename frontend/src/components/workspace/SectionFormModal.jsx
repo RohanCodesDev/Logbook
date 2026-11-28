@@ -107,17 +107,24 @@ function mapSectionFieldsForClone(sourceFields = []) {
       isRequired: Boolean(f.isRequired),
     }
     if (f.fieldType === 'formula' && f.formula) {
-      const leftIndex = indexById.get(Number(f.formula.leftFieldId))
-      const rightIndex = indexById.get(Number(f.formula.rightFieldId))
-      if (leftIndex !== undefined && rightIndex !== undefined) {
-        item.formulaRef = {
-          leftIndex,
-          operator: f.formula.operator || 'mul',
-          rightIndex,
+      if (typeof f.formula.expression === 'string' && f.formula.expression.trim()) {
+        item.formula = {
+          expression: f.formula.expression.trim(),
           format: f.formula.format || 'currency',
         }
       } else {
-        item.fieldType = f.formula.format === 'currency' ? 'currency' : 'number'
+        const leftIndex = indexById.get(Number(f.formula.leftFieldId))
+        const rightIndex = indexById.get(Number(f.formula.rightFieldId))
+        if (leftIndex !== undefined && rightIndex !== undefined) {
+          item.formulaRef = {
+            leftIndex,
+            operator: f.formula.operator || 'mul',
+            rightIndex,
+            format: f.formula.format || 'currency',
+          }
+        } else {
+          item.fieldType = f.formula.format === 'currency' ? 'currency' : 'number'
+        }
       }
     }
     return item

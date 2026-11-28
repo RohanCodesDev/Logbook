@@ -1,9 +1,25 @@
+import {
+  isCellFormula,
+  evaluateCellFormulaDetailed,
+  formatFieldRefToken,
+  parsePlainNumeric,
+  hasCurrencyMarker,
+} from './formulaEngine.js'
+
+export {
+  isCellFormula,
+  evaluateCellFormulaDetailed,
+  formatFieldRefToken,
+  hasCurrencyMarker,
+}
+
 /**
  * Sheet Utilities — Pure functions for Excel-like formulas, date grouping,
  * multi-kind sorting, per-column filtering, human formatting, and AutoCalculate stats.
  */
 
-export const CURRENCY_NAME_RE = /\b(rate|amount|price|cost|bill|wage|salary|fee|total|budget)\b/i
+export const CURRENCY_NAME_RE = /\b(rate|amount|price|cost|bill|wage|salary|fee|total|budget|spend|expense|payable)\b/i
+export const NON_NUMERIC_NAME_RE = /\b(phone|ph\b|mobile|contact|tel|fax|pin|pincode|zip|license|licence|gst|pan|aadhaar|serial|sl)\b/i
 
 export const FORMULA_OPERATORS = [
   { value: 'mul', symbol: '×', label: 'Multiply (×)' },
@@ -112,15 +128,11 @@ export function formatDateGroupMeta(ymd) {
 }
 
 /**
- * Parses a numeric value even if stored with commas or currency symbol.
+ * Parses a numeric value from numbers, currency strings ("₹1,500", "Rs. 500", "1500/-"),
+ * scale shorthands ("15k", "2.5L"), or English number words ("five hundred", "two thousand").
  */
 export function parseNumericValue(raw) {
-  if (raw === undefined || raw === null || raw === '') return null
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
-  const cleaned = String(raw).replace(/[₹,\s]/g, '').trim()
-  if (!cleaned) return null
-  const n = Number(cleaned)
-  return Number.isFinite(n) ? n : null
+  return parsePlainNumeric(raw)
 }
 
 /**
@@ -140,10 +152,43 @@ export function parseDateMs(raw) {
 
 /**
  * Evaluates a Formula field against a row's data, guarding against circular references.
+ * Also supports per-cell `=...` formulas on any referenced cell or on the formula cell itself.
  */
 export function evaluateFormulaValue(field, rowData, allFields, visited = new Set()) {
-  if (!field?.formula || !rowData) return null
+  if (!field || !rowData) return null
   if (visited.has(field.id)) return null
+
+  const rawOverride = rowData[String(field.id)]
+  if (isCellFormula(rawOverride)) {
+    const res = evaluateCellFormulaDetailed(
+      rawOverride,
+      rowData,
+      allFields,
+      (refField, rData, nextVis) => getEffectiveCellValue(refField, rData, allFields, nextVis),
+      field.id,
+      visited
+    )
+    return res.ok ? res.value : null
+  }
+
+  if (!field.formula) return null
+
+  if (typeof field.formula.expression === 'string' && isCellFormula(field.formula.expression)) {
+    const res = evaluateCellFormulaDetailed(
+      field.formula.expression,
+      rowData,
+      allFields,
+      (refField, rData, nextVis) => {
+        const refInfo = getCellFormulaInfo(refField, rData, allFields, nextVis)
+        if (refInfo.error) throw new Error(refInfo.error)
+        return refInfo.value
+      },
+      field.id,
+      visited,
+      { blankRefsAsNull: true }
+    )
+    return res.ok ? res.value : null
+  }
 
   const { leftFieldId, operator = 'mul', rightFieldId } = field.formula
   const leftField = allFields.find((f) => f.id === Number(leftFieldId))
@@ -153,13 +198,8 @@ export function evaluateFormulaValue(field, rowData, allFields, visited = new Se
   const nextVisited = new Set(visited)
   nextVisited.add(field.id)
 
-  const leftRaw = leftField.fieldType === 'formula'
-    ? evaluateFormulaValue(leftField, rowData, allFields, nextVisited)
-    : rowData[String(leftField.id)]
-
-  const rightRaw = rightField.fieldType === 'formula'
-    ? evaluateFormulaValue(rightField, rowData, allFields, nextVisited)
-    : rowData[String(rightField.id)]
+  const leftRaw = getEffectiveCellValue(leftField, rowData, allFields, nextVisited)
+  const rightRaw = getEffectiveCellValue(rightField, rowData, allFields, nextVisited)
 
   const a = parseNumericValue(leftRaw)
   const b = parseNumericValue(rightRaw)
@@ -175,14 +215,101 @@ export function evaluateFormulaValue(field, rowData, allFields, visited = new Se
 }
 
 /**
- * Resolves the effective cell value (computing formulas on the fly).
+ * Returns full evaluation metadata for a cell (distinguishing raw formula string, evaluated value, and error).
  */
-export function getEffectiveCellValue(field, rowData, allFields) {
-  if (!field) return ''
-  if (field.fieldType === 'formula') {
-    return evaluateFormulaValue(field, rowData, allFields)
+export function getCellFormulaInfo(field, rowData, allFields, visited = new Set()) {
+  if (!field) {
+    return { isFormula: false, isCellOverride: false, rawValue: '', value: '', error: null }
   }
-  return rowData?.[String(field.id)]
+
+  const rawValue = rowData?.[String(field.id)]
+  if (isCellFormula(rawValue)) {
+    const res = evaluateCellFormulaDetailed(
+      rawValue,
+      rowData,
+      allFields,
+      (refField, rData, nextVis) => {
+        const refInfo = getCellFormulaInfo(refField, rData, allFields, nextVis)
+        if (refInfo.error) {
+          throw new Error(refInfo.error)
+        }
+        return refInfo.value
+      },
+      field.id,
+      visited
+    )
+    return {
+      isFormula: true,
+      isCellOverride: true,
+      rawValue,
+      value: res.ok ? res.value : null,
+      error: res.error,
+    }
+  }
+
+  if (field.fieldType === 'formula') {
+    if (typeof field.formula?.expression === 'string' && isCellFormula(field.formula.expression)) {
+      const res = evaluateCellFormulaDetailed(
+        field.formula.expression,
+        rowData,
+        allFields,
+        (refField, rData, nextVis) => {
+          const refInfo = getCellFormulaInfo(refField, rData, allFields, nextVis)
+          if (refInfo.error) throw new Error(refInfo.error)
+          return refInfo.value
+        },
+        field.id,
+        visited,
+        { blankRefsAsNull: true }
+      )
+      return {
+        isFormula: true,
+        isCellOverride: false,
+        rawValue: rawValue ?? '',
+        value: res.ok ? res.value : null,
+        error: res.ok ? null : res.error,
+      }
+    }
+
+    const val = evaluateFormulaValue(field, rowData, allFields, visited)
+    return {
+      isFormula: true,
+      isCellOverride: false,
+      rawValue: rawValue ?? '',
+      value: val,
+      error: null,
+    }
+  }
+
+  return {
+    isFormula: false,
+    isCellOverride: false,
+    rawValue: rawValue ?? '',
+    value: rawValue,
+    error: null,
+  }
+}
+
+/**
+ * Formats a formula column's definition for display in column lists, modals, and tooltips.
+ */
+export function formatColumnFormulaLabel(field, allFields = []) {
+  if (!field?.formula) return ''
+  if (typeof field.formula.expression === 'string' && field.formula.expression.trim()) {
+    return field.formula.expression.trim()
+  }
+  const l = allFields.find((x) => x.id === Number(field.formula.leftFieldId))?.name || '?'
+  const r = allFields.find((x) => x.id === Number(field.formula.rightFieldId))?.name || '?'
+  const sym = FORMULA_OPERATORS.find((o) => o.value === field.formula.operator)?.symbol || '×'
+  return `${l} ${sym} ${r}`
+}
+
+/**
+ * Resolves the effective cell value (computing column formulas and per-cell `=...` formulas on the fly).
+ */
+export function getEffectiveCellValue(field, rowData, allFields, visited = new Set()) {
+  if (!field) return ''
+  return getCellFormulaInfo(field, rowData, allFields, visited).value
 }
 
 /**
@@ -206,22 +333,48 @@ export function formatPlainValue(field, value) {
   return String(value)
 }
 
-export function isCurrencyField(field) {
+export function isNumericColumn(field, records = null) {
+  if (!field) return false
+  if (
+    field.fieldType === 'currency' ||
+    field.fieldType === 'number' ||
+    field.fieldType === 'formula'
+  ) {
+    return true
+  }
+  if (field.fieldType === 'text') {
+    if (CURRENCY_NAME_RE.test(field.name)) return true
+    if (NON_NUMERIC_NAME_RE.test(field.name || '')) return false
+    if (Array.isArray(records) && records.length > 0) {
+      let nonEmpty = 0
+      let numericLike = 0
+      const key = String(field.id)
+      for (const rec of records) {
+        const raw = rec?.data?.[key]
+        if (raw === undefined || raw === null || String(raw).trim() === '') continue
+        nonEmpty++
+        if (isCellFormula(raw) || parsePlainNumeric(raw) !== null) {
+          numericLike++
+        }
+      }
+      if (nonEmpty > 0 && numericLike / nonEmpty >= 0.8) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function isCurrencyField(field, records = null) {
   if (!field) return false
   if (field.fieldType === 'currency') return true
   if (field.fieldType === 'formula' && field.formula?.format === 'currency') return true
   if (field.fieldType === 'text' && CURRENCY_NAME_RE.test(field.name)) return true
+  if (field.fieldType === 'text' && Array.isArray(records) && isNumericColumn(field, records)) {
+    const key = String(field.id)
+    return records.some((rec) => hasCurrencyMarker(rec?.data?.[key]))
+  }
   return false
-}
-
-export function isNumericColumn(field) {
-  if (!field) return false
-  return (
-    field.fieldType === 'currency' ||
-    field.fieldType === 'number' ||
-    field.fieldType === 'formula' ||
-    (field.fieldType === 'text' && CURRENCY_NAME_RE.test(field.name))
-  )
 }
 
 export function buildDisplayLabels(fields) {
@@ -245,7 +398,7 @@ export function buildDisplayLabels(fields) {
   return labels
 }
 
-export function resolveSortKind(field, requestedKind = 'auto') {
+export function resolveSortKind(field, requestedKind = 'auto', records = null) {
   if (requestedKind && requestedKind !== 'auto') return requestedKind
   if (!field) return 'date'
   if (field.fieldType === 'currency' || field.fieldType === 'number' || field.fieldType === 'formula') {
@@ -253,11 +406,11 @@ export function resolveSortKind(field, requestedKind = 'auto') {
   }
   if (field.fieldType === 'date') return 'date'
   if (field.fieldType === 'checkbox') return 'checkbox'
-  if (field.fieldType === 'text' && CURRENCY_NAME_RE.test(field.name)) return 'numeric'
+  if (field.fieldType === 'text' && isNumericColumn(field, records)) return 'numeric'
   return 'alpha'
 }
 
-function compareByLevel(recA, recB, level, fields) {
+function compareByLevel(recA, recB, level, fields, allRecords = null) {
   const { key, kind = 'auto', direction = 'asc', blanks = 'last' } = level
   const dir = direction === 'desc' ? -1 : 1
 
@@ -288,7 +441,7 @@ function compareByLevel(recA, recB, level, fields) {
   if (emptyA) return blanks === 'first' ? -1 : 1
   if (emptyB) return blanks === 'first' ? 1 : -1
 
-  const effectiveKind = resolveSortKind(field, kind)
+  const effectiveKind = resolveSortKind(field, kind, allRecords)
 
   switch (effectiveKind) {
     case 'numeric': {
@@ -345,7 +498,7 @@ export function sortRecords(records, sortLevels = [], fields = []) {
   return [...records].sort((a, b) => {
     for (const level of sortLevels) {
       if (!level?.key) continue
-      const diff = compareByLevel(a, b, level, fields)
+      const diff = compareByLevel(a, b, level, fields, records)
       if (diff !== 0) return diff
     }
     return 0
@@ -385,7 +538,7 @@ function matchesDateOp(ts, rule) {
   }
 }
 
-function matchesFilterRule(record, rule, fields) {
+function matchesFilterRule(record, rule, fields, allRecords = null) {
   // Built-in Entry Date filter
   if (rule.fieldId === '__entryDate') {
     const dateKey = getRecordDateKey(record, fields)
@@ -415,7 +568,7 @@ function matchesFilterRule(record, rule, fields) {
     return selected.includes(String(raw))
   }
 
-  if (isNumericColumn(field)) {
+  if (isNumericColumn(field, allRecords)) {
     const num = parseNumericValue(raw)
     if (num === null) return false
     const v1 = parseNumericValue(rule.value)
@@ -462,7 +615,7 @@ export function filterRecords(records, search = '', columnFilters = [], fields =
     }
 
     for (const rule of columnFilters) {
-      if (!matchesFilterRule(rec, rule, fields)) return false
+      if (!matchesFilterRule(rec, rule, fields, records)) return false
     }
     return true
   })
@@ -470,7 +623,7 @@ export function filterRecords(records, search = '', columnFilters = [], fields =
 
 export function computeSheetStats(records, fields) {
   const byField = {}
-  const summaryFields = fields.filter(isNumericColumn)
+  const summaryFields = fields.filter((f) => isNumericColumn(f, records))
 
   for (const f of summaryFields) {
     const nums = []
@@ -492,7 +645,7 @@ export function computeSheetStats(records, fields) {
       max,
       count,
       emptyCount: records.length - count,
-      isCurrency: isCurrencyField(f),
+      isCurrency: isCurrencyField(f, records),
     }
   }
 

@@ -83,9 +83,15 @@ export const getBusinessReport = async (req, res, next) => {
       fieldsBySection.get(f.section_id).push(f);
     }
 
+    const recordsBySection = new Map();
+    for (const rec of records) {
+      if (!recordsBySection.has(rec.section_id)) recordsBySection.set(rec.section_id, []);
+      recordsBySection.get(rec.section_id).push(rec);
+    }
+
     const spendFieldBySection = new Map();
     for (const sec of sections) {
-      spendFieldBySection.set(sec.id, pickSpendField(fieldsBySection.get(sec.id) || []));
+      spendFieldBySection.set(sec.id, pickSpendField(fieldsBySection.get(sec.id) || [], recordsBySection.get(sec.id) || []));
     }
 
     const projectMap = new Map(projects.map((p) => [p.id, p]));

@@ -7,7 +7,7 @@ import InputField, { inputClass } from '../ui/InputField'
 import AnimatedDropdown from '../ui/animated-dropdown'
 import { useToast } from '../ui/Toast'
 import { getProjects, getSections, createSection, createRecord } from '../../services/api'
-import { CURRENCY_NAME_RE, getTodayYmd } from '../../utils/sheetUtils'
+import { CURRENCY_NAME_RE, getTodayYmd, isCellFormula, evaluateCellFormulaDetailed, parseNumericValue } from '../../utils/sheetUtils'
 import { invalidateQueryCache } from '../../utils/queryCache'
 
 const PRIMARY_AMOUNT_RE = /\b(amount|total|rate|cost|spend|expense|bill|wage|fee|price)\b/i
@@ -172,23 +172,50 @@ export default function GlobalQuickLogModal({ open, onClose }) {
       setError('Please select or create a sheet first.')
       return
     }
-    const parsedAmount = Number(amount)
-    if (!amount || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
-      setError('Enter a valid amount greater than 0.')
-      return
+    const amtTrim = String(amount || '').trim()
+    let parsedAmount = null
+    let storeAmount = null
+    if (isCellFormula(amtTrim)) {
+      const res = evaluateCellFormulaDetailed(amtTrim, {}, selectedSection?.fields || [])
+      if (!res.ok || res.value <= 0) {
+        setError(res.error || 'Formula must evaluate to an amount greater than 0.')
+        return
+      }
+      parsedAmount = res.value
+      storeAmount = amtTrim
+    } else {
+      parsedAmount = parseNumericValue(amtTrim)
+      if (!amtTrim || parsedAmount === null || parsedAmount <= 0) {
+        setError('Enter a valid amount greater than 0.')
+        return
+      }
+      storeAmount = parsedAmount
     }
 
     const data = {}
     if (amountField) {
-      data[String(amountField.id)] = parsedAmount
+      data[String(amountField.id)] = storeAmount
     } else {
       setError(`Sheet "${selectedSection.name}" has no numeric/currency column for spend.`)
       return
     }
 
+    let finalQty = 1
     if (multiplierField) {
-      const qNum = Number(qty)
-      data[String(multiplierField.id)] = Number.isFinite(qNum) && qNum > 0 ? qNum : 1
+      const qtyTrim = String(qty || '').trim()
+      if (isCellFormula(qtyTrim)) {
+        const qRes = evaluateCellFormulaDetailed(qtyTrim, {}, selectedSection?.fields || [])
+        if (qRes.ok && qRes.value > 0) {
+          finalQty = qRes.value
+          data[String(multiplierField.id)] = qtyTrim
+        } else {
+          data[String(multiplierField.id)] = 1
+        }
+      } else {
+        const qNum = parseNumericValue(qtyTrim)
+        finalQty = qNum !== null && qNum > 0 ? qNum : 1
+        data[String(multiplierField.id)] = finalQty
+      }
     }
 
     if (labelField) {
@@ -209,7 +236,7 @@ export default function GlobalQuickLogModal({ open, onClose }) {
       await createRecord(selectedSection.id, data, entryDate)
       invalidateQueryCache()
       const finalDisplayAmt = multiplierField
-        ? parsedAmount * (Number(qty) > 0 ? Number(qty) : 1)
+        ? parsedAmount * finalQty
         : parsedAmount
       showToast(
         `Logged ₹${finalDisplayAmt.toLocaleString('en-IN', { maximumFractionDigits: 2 })} to ${selectedProject?.name} · ${selectedSection.name}`
@@ -289,19 +316,42 @@ export default function GlobalQuickLogModal({ open, onClose }) {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <InputField label={`3. ${amountField?.name || 'Amount / Rate'} (₹)`} required>
-              <div className="relative flex items-center">
-                <IndianRupee className="w-3.5 h-3.5 text-zinc-400 absolute left-3.5 pointer-events-none" />
-                <input
-                  ref={amountInputRef}
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  required
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  className={`${inputClass} pl-9 tabular-nums font-semibold`}
-                />
+              <div className="space-y-1">
+                <div className="relative flex items-center">
+                  {isCellFormula(amount) ? (
+                    <span className="text-xs font-bold italic text-[#C97814] absolute left-3.5 pointer-events-none">fx</span>
+                  ) : (
+                    <IndianRupee className="w-3.5 h-3.5 text-zinc-400 absolute left-3.5 pointer-events-none" />
+                  )}
+                  <input
+                    ref={amountInputRef}
+                    type="text"
+                    inputMode={isCellFormula(amount) ? 'text' : 'decimal'}
+                    required
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="0.00 or =formula"
+                    className={`${inputClass} pl-9 tabular-nums font-semibold`}
+                  />
+                </div>
+                {isCellFormula(amount) ? (() => {
+                  const res = evaluateCellFormulaDetailed(amount, {}, selectedSection?.fields || [])
+                  return (
+                    <p className={`text-[11px] font-semibold tabular-nums ${res.ok ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {res.ok ? `= ₹${res.value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : res.error}
+                    </p>
+                  )
+                })() : (() => {
+                  const rawAmt = String(amount || '').trim()
+                  if (!rawAmt || !/[a-zA-Z₹/-]/.test(rawAmt)) return null
+                  const detected = parseNumericValue(rawAmt)
+                  if (detected === null) return null
+                  return (
+                    <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                      Auto-detected: ₹{detected.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    </p>
+                  )
+                })()}
               </div>
             </InputField>
 
@@ -332,12 +382,11 @@ export default function GlobalQuickLogModal({ open, onClose }) {
               {multiplierField && (
                 <InputField label={`${multiplierField.name} (Default 1)`}>
                   <input
-                    type="number"
-                    step="any"
-                    inputMode="decimal"
+                    type="text"
+                    inputMode={isCellFormula(qty) ? 'text' : 'decimal'}
                     value={qty}
                     onChange={(e) => setQty(e.target.value)}
-                    placeholder="1"
+                    placeholder="1 or =..."
                     className={`${inputClass} tabular-nums`}
                   />
                 </InputField>

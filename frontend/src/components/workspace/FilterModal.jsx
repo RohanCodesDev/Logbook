@@ -6,16 +6,16 @@ import { inputClass } from '../ui/InputField'
 import AnimatedDropdown from '../ui/animated-dropdown'
 import { isNumericColumn } from '../../utils/sheetUtils'
 
-function getDefaultOp(field) {
+function getDefaultOp(field, records = []) {
   if (!field) return 'last7'
   if (field === '__entryDate' || field.fieldType === 'date') return 'last7'
-  if (isNumericColumn(field)) return 'gte'
+  if (isNumericColumn(field, records)) return 'gte'
   if (field.fieldType === 'select') return 'in'
   if (field.fieldType === 'checkbox') return 'is_true'
   return 'contains'
 }
 
-function getOperatorsForField(field) {
+function getOperatorsForField(field, records = []) {
   if (!field) return []
   if (field === '__entryDate') {
     return [
@@ -27,7 +27,7 @@ function getOperatorsForField(field) {
       { value: 'between',    label: 'Between Dates' },
     ]
   }
-  if (isNumericColumn(field)) {
+  if (isNumericColumn(field, records)) {
     return [
       { value: 'gte',       label: 'At least (>=)' },
       { value: 'lte',       label: 'At most (<=)' },
@@ -80,6 +80,7 @@ export default function FilterModal({
   open,
   onClose,
   fields = [],
+  records = [],
   displayLabels = {},
   filters = [],
   initialFieldId = null,
@@ -92,17 +93,17 @@ export default function FilterModal({
     if (filters.length > 0) {
       if (initialFieldId && !filters.some((r) => String(r.fieldId) === String(initialFieldId))) {
         const f = fields.find((fld) => String(fld.id) === String(initialFieldId))
-        setRules([...filters, { fieldId: String(initialFieldId), op: getDefaultOp(f), value: '', value2: '', values: [] }])
+        setRules([...filters, { fieldId: String(initialFieldId), op: getDefaultOp(f, records), value: '', value2: '', values: [] }])
       } else {
         setRules(filters.map((r) => ({ ...r })))
       }
     } else if (fields.length > 0) {
       const target = (initialFieldId && fields.find((f) => String(f.id) === String(initialFieldId))) || fields[0]
-      setRules([{ fieldId: String(target.id), op: getDefaultOp(target), value: '', value2: '', values: [] }])
+      setRules([{ fieldId: String(target.id), op: getDefaultOp(target, records), value: '', value2: '', values: [] }])
     } else {
       setRules([])
     }
-  }, [open, filters, fields, initialFieldId])
+  }, [open, filters, fields, records, initialFieldId])
 
   const addRule = () => {
     if (fields.length === 0) return
@@ -110,7 +111,7 @@ export default function FilterModal({
     const nextField = fields.find((f) => !used.has(String(f.id))) || fields[0]
     setRules((prev) => [
       ...prev,
-      { fieldId: String(nextField.id), op: getDefaultOp(nextField), value: '', value2: '', values: [] },
+      { fieldId: String(nextField.id), op: getDefaultOp(nextField, records), value: '', value2: '', values: [] },
     ])
   }
 
@@ -150,9 +151,9 @@ export default function FilterModal({
               const field = rule.fieldId === '__entryDate'
                 ? '__entryDate'
                 : fields.find((f) => String(f.id) === String(rule.fieldId)) || fields[0]
-              const ops = getOperatorsForField(field)
+              const ops = getOperatorsForField(field, records)
               const needsNoInput = ['empty', 'not_empty', 'today', 'last7', 'this_month', 'is_true', 'is_false'].includes(rule.op)
-              const isNum = field !== '__entryDate' && isNumericColumn(field)
+              const isNum = field !== '__entryDate' && isNumericColumn(field, records)
               const isDate = field === '__entryDate' || field?.fieldType === 'date'
 
               return (
@@ -183,7 +184,7 @@ export default function FilterModal({
                           : fields.find((f) => String(f.id) === nextVal)
                         updateRule(idx, {
                           fieldId: nextVal,
-                          op: getDefaultOp(nextField),
+                          op: getDefaultOp(nextField, records),
                           value: '',
                           value2: '',
                           values: [],
@@ -231,8 +232,7 @@ export default function FilterModal({
                   {!needsNoInput && rule.op !== 'in' && (
                     <div className={`grid gap-2 ${rule.op === 'between' ? 'grid-cols-2' : 'grid-cols-1'}`}>
                       <input
-                        type={isDate ? 'date' : isNum ? 'number' : 'text'}
-                        step={isNum ? 'any' : undefined}
+                        type={isDate ? 'date' : 'text'}
                         inputMode={isNum ? 'decimal' : undefined}
                         placeholder={rule.op === 'between' ? 'From...' : 'Enter value...'}
                         value={rule.value || ''}
@@ -241,8 +241,7 @@ export default function FilterModal({
                       />
                       {rule.op === 'between' && (
                         <input
-                          type={isDate ? 'date' : isNum ? 'number' : 'text'}
-                          step={isNum ? 'any' : undefined}
+                          type={isDate ? 'date' : 'text'}
                           inputMode={isNum ? 'decimal' : undefined}
                           placeholder="To..."
                           value={rule.value2 || ''}

@@ -6,8 +6,8 @@ import InputField from '../ui/InputField'
 import AnimatedDropdown from '../ui/animated-dropdown'
 import { SORT_KINDS, resolveSortKind } from '../../utils/sheetUtils'
 
-function getDirectionLabels(field, kind) {
-  const effective = resolveSortKind(field, kind)
+function getDirectionLabels(field, kind, records = []) {
+  const effective = resolveSortKind(field, kind, records)
   switch (effective) {
     case 'numeric':  return { asc: 'Low → High',      desc: 'High → Low' }
     case 'date':     return { asc: 'Oldest → Newest', desc: 'Newest → Oldest' }
@@ -33,6 +33,7 @@ export default function SortModal({
   open,
   onClose,
   fields = [],
+  records = [],
   displayLabels = {},
   sortLevels = [],
   onApply,
@@ -86,7 +87,7 @@ export default function SortModal({
         <div className="space-y-3">
           {levels.map((lvl, idx) => {
             const selectedField = fields.find((f) => String(f.id) === String(lvl.key))
-            const dirLabels = getDirectionLabels(selectedField, lvl.kind)
+            const dirLabels = getDirectionLabels(selectedField, lvl.kind, records)
 
             return (
               <div
