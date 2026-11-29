@@ -69,6 +69,9 @@ export default function CustomFieldBuilderModal({
   const exprInputRef                = useRef(null)
 
   const fields = section?.fields || []
+  const editingField = editingId ? fields.find((f) => f.id === editingId) || null : null
+  const isEditingProtected = Boolean(editingField?.protectedDelete)
+  const isEditingBuiltinSelect = editingField?.builtinKey === 'project_id'
   const formulaSourceFields = fields.filter((f) => f.id !== editingId && isNumericColumn(f, records))
 
   const normalizedName = form.name.trim().toLowerCase()
@@ -132,11 +135,11 @@ export default function CustomFieldBuilderModal({
       setError('Column name is required.')
       return
     }
-    const options = form.fieldType === 'select'
+    const options = form.fieldType === 'select' && !isEditingBuiltinSelect
       ? form.optionsText.split(',').map((s) => s.trim()).filter(Boolean)
       : []
 
-    if (form.fieldType === 'select' && options.length === 0) {
+    if (form.fieldType === 'select' && !isEditingBuiltinSelect && options.length === 0) {
       setError('Provide at least one comma-separated option for Dropdown List.')
       return
     }
@@ -332,18 +335,20 @@ export default function CustomFieldBuilderModal({
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(f.id)}
-                        disabled={deletingId === f.id}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                        title="Remove Column"
-                      >
-                        {deletingId === f.id
-                          ? <Loader2 className="w-3.5 h-3.5 animate-spin text-red-500" />
-                          : <Trash2 className="w-3.5 h-3.5" />
-                        }
-                      </button>
+                      {!f.protectedDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(f.id)}
+                          disabled={deletingId === f.id}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                          title="Remove Column"
+                        >
+                          {deletingId === f.id
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin text-red-500" />
+                            : <Trash2 className="w-3.5 h-3.5" />
+                          }
+                        </button>
+                      )}
                     </div>
                   </div>
                 )
@@ -381,31 +386,38 @@ export default function CustomFieldBuilderModal({
             </InputField>
 
             <InputField label="Column Type">
-              <AnimatedDropdown
-                value={form.fieldType}
-                onChange={(val) => {
-                  const isSwitchingToFormula = val === 'formula'
-                  setForm((prev) => ({
-                    ...prev,
-                    fieldType: val,
-                    formulaMode:
-                      isSwitchingToFormula && formulaSourceFields.length < 2
-                        ? 'expression'
-                        : prev.formulaMode,
-                    formulaFormat:
-                      val === 'currency'
-                        ? 'currency'
-                        : val === 'number'
-                          ? 'number'
-                          : prev.formulaFormat,
-                  }))
-                }}
-                options={FIELD_TYPES.map((t) => ({ value: t.value, label: t.label }))}
-              />
+              {isEditingProtected || isEditingBuiltinSelect ? (
+                <div className={`${inputClass} flex items-center justify-between text-slate-500 bg-[var(--bg-input)]/60 cursor-not-allowed`}>
+                  <span>{FIELD_TYPES.find((t) => t.value === form.fieldType)?.label || form.fieldType}</span>
+                  <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Locked</span>
+                </div>
+              ) : (
+                <AnimatedDropdown
+                  value={form.fieldType}
+                  onChange={(val) => {
+                    const isSwitchingToFormula = val === 'formula'
+                    setForm((prev) => ({
+                      ...prev,
+                      fieldType: val,
+                      formulaMode:
+                        isSwitchingToFormula && formulaSourceFields.length < 2
+                          ? 'expression'
+                          : prev.formulaMode,
+                      formulaFormat:
+                        val === 'currency'
+                          ? 'currency'
+                          : val === 'number'
+                            ? 'number'
+                            : prev.formulaFormat,
+                    }))
+                  }}
+                  options={FIELD_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+                />
+              )}
             </InputField>
           </div>
 
-          {(form.fieldType === 'number' || form.fieldType === 'currency' || form.fieldType === 'text') && (
+          {!isEditingProtected && (form.fieldType === 'number' || form.fieldType === 'currency' || form.fieldType === 'text') && (
             <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FEF6E9]/55 border border-[#F5BD6E]/55 cursor-pointer select-none hover:bg-[#FEF6E9]/85 transition-colors">
               <div className="flex items-center gap-2 min-w-0">
                 <Calculator className="w-4 h-4 text-[#C97814] flex-shrink-0" />
@@ -434,7 +446,7 @@ export default function CustomFieldBuilderModal({
             </label>
           )}
 
-          {form.fieldType === 'select' && (
+          {form.fieldType === 'select' && !isEditingBuiltinSelect && (
             <InputField
               label="Dropdown Options"
               required

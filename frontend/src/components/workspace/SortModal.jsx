@@ -34,6 +34,7 @@ export default function SortModal({
   onClose,
   fields = [],
   records = [],
+  hideEntryDate = false,
   displayLabels = {},
   sortLevels = [],
   onApply,
@@ -116,7 +117,7 @@ export default function SortModal({
                     value={lvl.key}
                     onChange={(val) => updateLevel(idx, { key: val, kind: 'auto' })}
                     options={[
-                      { value: '__entryDate', label: 'Entry Date (Header Group)' },
+                      ...(!hideEntryDate ? [{ value: '__entryDate', label: 'Entry Date (Header Group)' }] : []),
                       ...fields.map((f) => ({
                         value: String(f.id),
                         label: displayLabels[f.id] || f.name,

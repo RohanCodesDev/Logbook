@@ -81,6 +81,7 @@ export default function FilterModal({
   onClose,
   fields = [],
   records = [],
+  hideEntryDate = false,
   displayLabels = {},
   filters = [],
   initialFieldId = null,
@@ -191,7 +192,7 @@ export default function FilterModal({
                         })
                       }}
                       options={[
-                        { value: '__entryDate', label: 'Entry Date' },
+                        ...(!hideEntryDate ? [{ value: '__entryDate', label: 'Entry Date' }] : []),
                         ...fields.map((f) => ({
                           value: String(f.id),
                           label: displayLabels[f.id] || f.name,

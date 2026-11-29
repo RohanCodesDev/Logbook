@@ -1,7 +1,7 @@
 
 import pool from '../db/index.js';
 
-const VALID_TYPES = ['text', 'number', 'currency', 'date', 'select', 'textarea', 'checkbox', 'formula'];
+export const VALID_TYPES = ['text', 'number', 'currency', 'date', 'select', 'textarea', 'checkbox', 'formula'];
 const VALID_OPERATORS = ['add', 'sub', 'mul', 'div'];
 const VALID_FORMATS = ['currency', 'number'];
 
@@ -17,7 +17,7 @@ export const toField = (row) => ({
   createdAt:  row.created_at,
 });
 
-function sanitizeFormula(raw) {
+export function sanitizeFormula(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const format = VALID_FORMATS.includes(raw.format) ? raw.format : 'currency';
 

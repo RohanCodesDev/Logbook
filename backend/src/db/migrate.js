@@ -123,6 +123,38 @@ export async function runMigrations() {
       ALTER TABLE crew_members
       ALTER COLUMN name SET DEFAULT '';
     `);
+    await client.query(`
+      ALTER TABLE crew_members
+      ADD COLUMN IF NOT EXISTS custom_data JSONB NOT NULL DEFAULT '{}'::jsonb;
+    `);
+
+    // 6b. Workforce Custom Columns table
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS crew_fields (
+        id          SERIAL PRIMARY KEY,
+        name        VARCHAR(255) NOT NULL,
+        field_type  VARCHAR(50)  NOT NULL DEFAULT 'text',
+        options     JSONB        NOT NULL DEFAULT '[]'::jsonb,
+        formula     JSONB,
+        is_required BOOLEAN      NOT NULL DEFAULT false,
+        builtin_key VARCHAR(50),
+        sort_order  INTEGER      NOT NULL DEFAULT 0,
+        created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    const { rows: crewFieldCountRows } = await client.query('SELECT COUNT(*)::int AS cnt FROM crew_fields');
+    if (crewFieldCountRows[0].cnt === 0) {
+      await client.query(`
+        INSERT INTO crew_fields (name, field_type, is_required, builtin_key, sort_order)
+        VALUES
+          ('Person Name',    'text',     true,  'name',            0),
+          ('Ph No',          'text',     false, 'phone',           1),
+          ('Vehicle',        'text',     false, 'vehicle_machine', 2),
+          ('Project',        'select',   false, 'project_id',      3),
+          ('Daily Rate (₹)', 'currency', false, 'wage_rate',       4);
+      `);
+    }
 
     // 7. Agreements & Contracts table
     await client.query(`

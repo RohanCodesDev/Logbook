@@ -65,6 +65,10 @@ export const createCrewMember = (payload)     => request('/crew', { method: 'POS
 export const updateCrewMember = (id, payload) => request(`/crew/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
 export const deleteCrewMember = (id)          => request(`/crew/${id}`, { method: 'DELETE' });
 export const logCrewWages     = (payload)     => request('/crew/log-wages', { method: 'POST', body: JSON.stringify(payload) });
+export const createCrewField  = (payload)     => request('/crew/fields', { method: 'POST', body: JSON.stringify(payload) });
+export const updateCrewField  = (fieldId, payload) => request(`/crew/fields/${fieldId}`, { method: 'PUT', body: JSON.stringify(payload) });
+export const deleteCrewField  = (fieldId)     => request(`/crew/fields/${fieldId}`, { method: 'DELETE' });
+export const reorderCrewFields = (fieldIds)   => request('/crew/fields/reorder', { method: 'PUT', body: JSON.stringify({ fieldIds }) });
 
 // ─── Agreements ──────────────────────────────────────────────────────────────
 

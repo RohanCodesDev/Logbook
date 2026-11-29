@@ -89,6 +89,7 @@ export default function CsvImportModal({
   open,
   onClose,
   section,
+  hideEntryDate = false,
   onImport,
 }) {
   const [rawText, setRawText]       = useState('')
@@ -179,7 +180,7 @@ export default function CsvImportModal({
 
   const mappingOptions = [
     { value: '__create', label: '+ Create New Column' },
-    { value: '__entryDate', label: 'Map to Entry Date' },
+    ...(!hideEntryDate ? [{ value: '__entryDate', label: 'Map to Entry Date' }] : []),
     { value: '__skip', label: '— Skip Column —' },
     ...fields
       .filter((f) => f.fieldType !== 'formula')

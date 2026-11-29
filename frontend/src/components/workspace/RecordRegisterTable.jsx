@@ -4,7 +4,7 @@ import {
   CheckCircle2, Minus, Loader2, SlidersHorizontal,
   Table as TableIcon, LayoutList, IndianRupee, Hash, Calendar, Type, List, CheckSquare,
   Calculator, Sigma, ArrowUpDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  Filter, X, MoreVertical, FileSpreadsheet, Eye, ChevronDown, ChevronRight, Upload, Printer
+  Filter, X, MoreVertical, FileSpreadsheet, Eye, ChevronDown, ChevronRight, Upload, Printer, Phone
 } from 'lucide-react'
 import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
@@ -487,13 +487,23 @@ function EditableCell({
           startEditing()
         }
       }}
-      className={`w-full min-h-[42px] px-3 py-2 flex items-center justify-center text-center cursor-pointer transition-colors select-none text-sm font-medium rounded ${
+      className={`group/cell w-full min-h-[42px] px-3 py-2 flex items-center justify-center gap-1.5 text-center cursor-pointer transition-colors select-none text-sm font-medium rounded ${
         isFormulaCol
           ? 'bg-[#FEF6E9]/25 hover:bg-[#FEF6E9]/60'
           : 'hover:bg-[#FEF6E9]/70 text-[var(--text-primary)]'
       } ${isNumeric ? 'tabular-nums' : ''}`}
     >
       {formatDisplayValue(field, value, cellInfo, isCurrCol, isNumeric)}
+      {field.builtinKey === 'phone' && value && String(value).trim() !== '' && (
+        <a
+          href={`tel:${String(value).trim()}`}
+          onClick={(e) => e.stopPropagation()}
+          title={`Call ${String(value).trim()}`}
+          className="p-1 rounded text-zinc-400 hover:text-[#D97706] hover:bg-[#FEF6E9] opacity-0 group-hover/cell:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
+        >
+          <Phone className="w-3 h-3" />
+        </a>
+      )}
     </div>
   )
 }
@@ -660,19 +670,23 @@ function ColumnHeaderCell({
               </AnimatedMenuItem>
             )}
 
-            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            {!field.protectedDelete && (
+              <>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
 
-            <AnimatedMenuItem
-              onClick={() => {
-                if (window.confirm(`Delete column "${field.name}"? Data in this column will be removed.`)) {
-                  onDeleteField(field.id)
-                }
-              }}
-              className="text-red-600 hover:bg-red-50"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete Column</span>
-            </AnimatedMenuItem>
+                <AnimatedMenuItem
+                  onClick={() => {
+                    if (window.confirm(`Delete column "${field.name}"? Data in this column will be removed.`)) {
+                      onDeleteField(field.id)
+                    }
+                  }}
+                  className="text-red-600 hover:bg-red-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Column</span>
+                </AnimatedMenuItem>
+              </>
+            )}
           </>
         )}
       </AnimatedPortalMenu>
@@ -875,6 +889,7 @@ function BlankEntryRow({
   entryDate,
   showSerial,
   modelPrefill = null,
+  focusSignal = 0,
   onCreateRow,
   onOpenFullModal,
 }) {
@@ -896,6 +911,12 @@ function BlankEntryRow({
   )
   const firstEditableFieldId =
     editableFields.find((f) => !f.isVirtualModel)?.id ?? editableFields[0]?.id ?? null
+
+  useEffect(() => {
+    if (focusSignal > 0 && firstEditableFieldId) {
+      setActiveFieldId(firstEditableFieldId)
+    }
+  }, [focusSignal, firstEditableFieldId])
 
   useEffect(() => {
     if (!activeFieldId) return
@@ -1576,6 +1597,12 @@ export default function RecordRegisterTable({
   section,
   records,
   loading,
+  allowDateGrouping = true,
+  searchPlaceholder = '',
+  toolbarLeftExtra = null,
+  extraBulkActions = null,
+  extraRowActions = null,
+  focusBlankRowSignal = 0,
   modelSelector = null,
   virtualModelField = null,
   modelPrefill = null,
@@ -1599,7 +1626,8 @@ export default function RecordRegisterTable({
   const [search, setSearch]                 = useState('')
   const [sortLevels, setSortLevels]         = useState([])
   const [columnFilters, setColumnFilters]   = useState([])
-  const [groupByDate, setGroupByDate]       = useState(true)
+  const [groupByDateState, setGroupByDate]  = useState(allowDateGrouping)
+  const groupByDate = allowDateGrouping && groupByDateState
   const [viewModeOverride, setViewModeOverride] = useState(null)
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
@@ -1776,10 +1804,13 @@ export default function RecordRegisterTable({
   const handleExportCsv = () => {
     if (!fields.length || !processedRecords.length) return
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const header = ['Entry Date', ...visibleFields.map((f) => esc(displayLabels[f.id]))].join(',')
-    const rows = processedRecords.map((rec) =>
+    const headerCols = allowDateGrouping
+      ? ['Entry Date', ...visibleFields.map((f) => esc(displayLabels[f.id]))]
+      : ['SL', ...visibleFields.map((f) => esc(displayLabels[f.id]))]
+    const header = headerCols.join(',')
+    const rows = processedRecords.map((rec, idx) =>
       [
-        esc(formatHumanDate(getRecordDateKey(rec, fields))),
+        allowDateGrouping ? esc(formatHumanDate(getRecordDateKey(rec, fields))) : idx + 1,
         ...visibleFields.map((f) => esc(formatPlainValue(f, getEffectiveCellValue(f, rec.data, fields)))),
       ].join(',')
     )
@@ -1963,7 +1994,7 @@ export default function RecordRegisterTable({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={`Search ${section.name}...`}
+                placeholder={searchPlaceholder || `Search ${section.name}...`}
                 className="w-full pl-9 pr-8 py-2 rounded-xl bg-[var(--bg-input)] text-sm text-[var(--text-primary)] placeholder-slate-400 border border-transparent focus:outline-none focus:ring-2 focus:ring-[#E08A1E] focus:bg-[var(--bg-card)] transition-all"
               />
               {search && (
@@ -1989,6 +2020,8 @@ export default function RecordRegisterTable({
               {modelSelector}
             </div>
           )}
+
+          {toolbarLeftExtra}
         </div>
 
         {/* Right: Apple-style Framer Motion Dock Toolbar */}
@@ -2089,22 +2122,24 @@ export default function RecordRegisterTable({
         align="right"
         widthPx={208}
       >
-        <AnimatedMenuItem
-          onClick={() => setGroupByDate((prev) => !prev)}
-          className="justify-between text-slate-700 hover:bg-[var(--bg-input)]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Calendar className="w-3.5 h-3.5 text-[#E08A1E]" />
-            <span>Group by Date</span>
-          </span>
-          <span
-            className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
-              groupByDate ? 'bg-[#E08A1E] justify-end' : 'bg-slate-300 justify-start'
-            }`}
+        {allowDateGrouping && (
+          <AnimatedMenuItem
+            onClick={() => setGroupByDate((prev) => !prev)}
+            className="justify-between text-slate-700 hover:bg-[var(--bg-input)]"
           >
-            <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
-          </span>
-        </AnimatedMenuItem>
+            <span className="inline-flex items-center gap-2">
+              <Calendar className="w-3.5 h-3.5 text-[#E08A1E]" />
+              <span>Group by Date</span>
+            </span>
+            <span
+              className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                groupByDate ? 'bg-[#E08A1E] justify-end' : 'bg-slate-300 justify-start'
+              }`}
+            >
+              <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+            </span>
+          </AnimatedMenuItem>
+        )}
 
         <AnimatedMenuItem
           onClick={() => {
@@ -2192,23 +2227,31 @@ export default function RecordRegisterTable({
           </>
         )}
 
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
+        {(onEditSection || onDeleteSection) && (
+          <>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
 
-        <AnimatedMenuItem
-          onClick={() => onEditSection(section)}
-          className="text-slate-700 hover:bg-[var(--bg-input)]"
-        >
-          <Pencil className="w-3.5 h-3.5 text-slate-400" />
-          <span>Rename Sheet</span>
-        </AnimatedMenuItem>
+            {onEditSection && (
+              <AnimatedMenuItem
+                onClick={() => onEditSection(section)}
+                className="text-slate-700 hover:bg-[var(--bg-input)]"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                <span>Rename Sheet</span>
+              </AnimatedMenuItem>
+            )}
 
-        <AnimatedMenuItem
-          onClick={() => onDeleteSection(section)}
-          className="text-red-600 hover:bg-red-50"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Delete Sheet</span>
-        </AnimatedMenuItem>
+            {onDeleteSection && (
+              <AnimatedMenuItem
+                onClick={() => onDeleteSection(section)}
+                className="text-red-600 hover:bg-red-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Sheet</span>
+              </AnimatedMenuItem>
+            )}
+          </>
+        )}
       </AnimatedPortalMenu>
 
       {/* ─── Multi-Row Selection Action Bar ─────────────────────────── */}
@@ -2231,6 +2274,8 @@ export default function RecordRegisterTable({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {extraBulkActions && extraBulkActions(selectedRecords, () => setSelectedIds(new Set()))}
+
             {onBulkUpdateEntryDate && (
               bulkDateOpen ? (
                 <div className="inline-flex items-center gap-1.5 bg-[#2B333C] px-2 py-1 rounded-lg">
@@ -2719,6 +2764,7 @@ export default function RecordRegisterTable({
                                 {/* Quiet row actions: hover-only on desktop, always visible on touch / mobile */}
                                 <td className="no-print px-2 py-1.5 text-right whitespace-nowrap">
                                   <div className="hidden sm:inline-flex items-center gap-0.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-within:opacity-100 transition-opacity">
+                                    {extraRowActions && extraRowActions(rec)}
                                     {onDuplicateRecord && (
                                       <button
                                         type="button"
@@ -2768,6 +2814,7 @@ export default function RecordRegisterTable({
                               entryDate={group.dateKey}
                               showSerial={true}
                               modelPrefill={modelPrefill}
+                              focusSignal={focusBlankRowSignal}
                               onCreateRow={quickCreateHandler}
                               onOpenFullModal={() => onAddEntry(group.dateKey)}
                             />
@@ -2863,6 +2910,7 @@ export default function RecordRegisterTable({
         onClose={() => setSortModalOpen(false)}
         fields={fields}
         records={records}
+        hideEntryDate={!allowDateGrouping}
         displayLabels={displayLabels}
         sortLevels={
           sortSeedFieldId && !sortLevels.length
@@ -2877,6 +2925,7 @@ export default function RecordRegisterTable({
         onClose={() => setFilterModalOpen(false)}
         fields={fields}
         records={records}
+        hideEntryDate={!allowDateGrouping}
         displayLabels={displayLabels}
         filters={columnFilters}
         initialFieldId={filterSeedFieldId}
@@ -2898,6 +2947,7 @@ export default function RecordRegisterTable({
           open={csvImportOpen}
           onClose={() => setCsvImportOpen(false)}
           section={section}
+          hideEntryDate={!allowDateGrouping}
           onImport={onImportCsv}
         />
       )}

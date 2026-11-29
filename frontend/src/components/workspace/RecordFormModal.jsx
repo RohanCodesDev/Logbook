@@ -25,6 +25,7 @@ export default function RecordFormModal({
   onClose,
   section,
   records = [],
+  hideEntryDate = false,
   initialRecord = null,
   defaultEntryDate = null,
   modelFieldId = null,
@@ -229,37 +230,39 @@ export default function RecordFormModal({
         )}
 
         {/* Built-in Entry Date (controls centered Date Header grouping) */}
-        <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-[#E08A1E]" />
-              <span>Entry Date</span>
-            </label>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setRelativeDate('__entryDate', 0)}
-                className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--bg-input)] hover:bg-[#E6E1D6] text-slate-700 transition-colors"
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setRelativeDate('__entryDate', -1)}
-                className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--bg-input)] hover:bg-[#E6E1D6] text-slate-700 transition-colors"
-              >
-                Yesterday
-              </button>
+        {!hideEntryDate && (
+          <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-[#E08A1E]" />
+                <span>Entry Date</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRelativeDate('__entryDate', 0)}
+                  className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--bg-input)] hover:bg-[#E6E1D6] text-slate-700 transition-colors"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRelativeDate('__entryDate', -1)}
+                  className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--bg-input)] hover:bg-[#E6E1D6] text-slate-700 transition-colors"
+                >
+                  Yesterday
+                </button>
+              </div>
             </div>
+            <input
+              type="date"
+              required
+              className={inputClass}
+              value={entryDate}
+              onChange={(e) => setEntryDate(e.target.value)}
+            />
           </div>
-          <input
-            type="date"
-            required
-            className={inputClass}
-            value={entryDate}
-            onChange={(e) => setEntryDate(e.target.value)}
-          />
-        </div>
+        )}
 
         {!modelFieldId && modelOptions.length > 0 && (
           <InputField label="Model (Optional)">

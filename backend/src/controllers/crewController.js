@@ -1,11 +1,25 @@
 import pool from '../db/index.js';
 import { insertSectionWithFields } from '../utils/spendCalculator.js';
+import { VALID_TYPES, sanitizeFormula } from './fieldsController.js';
 
 const formatDateOnly = (val) => {
   if (!val) return null;
   if (val instanceof Date) return val.toISOString().split('T')[0];
   return String(val).slice(0, 10);
 };
+
+const toCrewField = (row) => ({
+  id:              row.id,
+  name:            row.name,
+  fieldType:       row.field_type,
+  options:         Array.isArray(row.options) ? row.options : [],
+  formula:         row.formula || null,
+  isRequired:      Boolean(row.is_required),
+  builtinKey:      row.builtin_key || null,
+  protectedDelete: row.builtin_key === 'name',
+  sortOrder:       row.sort_order ?? 0,
+  createdAt:       row.created_at,
+});
 
 const toCrewMember = (row) => ({
   id:             row.id,
@@ -21,20 +35,45 @@ const toCrewMember = (row) => ({
   joiningDate:    formatDateOnly(row.joining_date),
   status:         row.status || 'active',
   notes:          row.notes || '',
+  customData:     row.custom_data && typeof row.custom_data === 'object' ? row.custom_data : {},
   createdAt:      row.created_at,
   updatedAt:      row.updated_at,
 });
 
+async function ensureDefaultCrewFields() {
+  const { rows } = await pool.query('SELECT * FROM crew_fields ORDER BY sort_order ASC, id ASC');
+  if (rows.length > 0) return rows;
+  const { rows: inserted } = await pool.query(`
+    INSERT INTO crew_fields (name, field_type, is_required, builtin_key, sort_order)
+    VALUES
+      ('Person Name',    'text',     true,  'name',            0),
+      ('Ph No',          'text',     false, 'phone',           1),
+      ('Vehicle',        'text',     false, 'vehicle_machine', 2),
+      ('Project',        'select',   false, 'project_id',      3),
+      ('Daily Rate (₹)', 'currency', false, 'wage_rate',       4)
+    RETURNING *
+  `);
+  return inserted;
+}
+
 // GET /api/crew
 export const getAllCrew = async (req, res, next) => {
   try {
-    const { rows } = await pool.query(`
-      SELECT cm.*, p.name AS project_name
-      FROM crew_members cm
-      LEFT JOIN projects p ON p.id = cm.project_id
-      ORDER BY cm.id ASC
-    `);
-    res.json({ success: true, count: rows.length, data: rows.map(toCrewMember) });
+    const [{ rows }, fieldRows] = await Promise.all([
+      pool.query(`
+        SELECT cm.*, p.name AS project_name
+        FROM crew_members cm
+        LEFT JOIN projects p ON p.id = cm.project_id
+        ORDER BY cm.id ASC
+      `),
+      ensureDefaultCrewFields(),
+    ]);
+    res.json({
+      success: true,
+      count: rows.length,
+      data: rows.map(toCrewMember),
+      fields: fieldRows.map(toCrewField),
+    });
   } catch (err) {
     next(err);
   }
@@ -55,6 +94,7 @@ export const createCrewMember = async (req, res, next) => {
       joiningDate,
       status = 'active',
       notes,
+      customData = {},
     } = req.body;
 
     const cleanName = String(name || '').trim();
@@ -69,11 +109,12 @@ export const createCrewMember = async (req, res, next) => {
 
     const parsedRate =
       wageRate === '' || wageRate === null || wageRate === undefined ? null : Number(wageRate);
+    const cleanCustom = customData && typeof customData === 'object' && !Array.isArray(customData) ? customData : {};
 
     const { rows } = await pool.query(
       `INSERT INTO crew_members
-         (name, role, phone, vehicle_machine, project_id, wage_rate, wage_basis, license_no, joining_date, status, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         (name, role, phone, vehicle_machine, project_id, wage_rate, wage_basis, license_no, joining_date, status, notes, custom_data)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
        RETURNING *`,
       [
         cleanName,
@@ -87,6 +128,7 @@ export const createCrewMember = async (req, res, next) => {
         joiningDate || null,
         status,
         notes?.trim() || null,
+        JSON.stringify(cleanCustom),
       ]
     );
 
@@ -127,6 +169,7 @@ export const updateCrewMember = async (req, res, next) => {
       joiningDate,
       status,
       notes,
+      customData,
     } = req.body;
 
     if (name !== undefined && !String(name).trim()) {
@@ -147,6 +190,12 @@ export const updateCrewMember = async (req, res, next) => {
           ? null
           : Number(projectId);
 
+    const curCustom = cur.custom_data && typeof cur.custom_data === 'object' ? cur.custom_data : {};
+    const nextCustom =
+      customData !== undefined && customData && typeof customData === 'object' && !Array.isArray(customData)
+        ? customData
+        : curCustom;
+
     const { rows } = await pool.query(
       `UPDATE crew_members
        SET name            = $1,
@@ -159,8 +208,9 @@ export const updateCrewMember = async (req, res, next) => {
            license_no      = $8,
            joining_date    = $9,
            status          = $10,
-           notes           = $11
-       WHERE id = $12
+           notes           = $11,
+           custom_data     = $12::jsonb
+       WHERE id = $13
        RETURNING *`,
       [
         name !== undefined ? String(name || '').trim() : (cur.name || ''),
@@ -174,6 +224,7 @@ export const updateCrewMember = async (req, res, next) => {
         joiningDate !== undefined ? (joiningDate || null) : cur.joining_date,
         status ?? cur.status,
         notes !== undefined ? (notes?.trim() || null) : cur.notes,
+        JSON.stringify(nextCustom),
         req.params.id,
       ]
     );
@@ -357,5 +408,160 @@ export const logCrewWagesToSpend = async (req, res, next) => {
     next(err);
   } finally {
     client.release();
+  }
+};
+
+// ─── Workforce Custom Columns (crew_fields) ──────────────────────────────────
+
+// GET /api/crew/fields
+export const getCrewFields = async (req, res, next) => {
+  try {
+    const rows = await ensureDefaultCrewFields();
+    res.json({ success: true, count: rows.length, data: rows.map(toCrewField) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/crew/fields
+export const createCrewField = async (req, res, next) => {
+  try {
+    const { name, fieldType = 'text', options = [], formula = null, isRequired = false } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).json({ success: false, message: 'Column name is required' });
+    }
+    if (!VALID_TYPES.includes(fieldType)) {
+      return res.status(400).json({ success: false, message: 'Invalid column type' });
+    }
+    const cleanFormula = fieldType === 'formula' ? sanitizeFormula(formula) : null;
+    if (fieldType === 'formula' && !cleanFormula) {
+      return res.status(400).json({ success: false, message: 'Provide a valid formula expression or select two columns' });
+    }
+
+    const { rows: orderRows } = await pool.query(
+      'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM crew_fields'
+    );
+    const cleanOptions = fieldType === 'select' && Array.isArray(options)
+      ? options.map((o) => String(o).trim()).filter(Boolean)
+      : [];
+
+    const { rows } = await pool.query(
+      `INSERT INTO crew_fields (name, field_type, options, formula, is_required, sort_order)
+       VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6)
+       RETURNING *`,
+      [
+        name.trim(),
+        fieldType,
+        JSON.stringify(cleanOptions),
+        cleanFormula ? JSON.stringify(cleanFormula) : null,
+        fieldType === 'formula' ? false : Boolean(isRequired),
+        orderRows[0].next_order,
+      ]
+    );
+    res.status(201).json({ success: true, data: toCrewField(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /api/crew/fields/:fieldId
+export const updateCrewField = async (req, res, next) => {
+  try {
+    const { fieldId } = req.params;
+    const { name, fieldType, options, formula, isRequired } = req.body;
+
+    const { rows: existing } = await pool.query('SELECT * FROM crew_fields WHERE id = $1', [fieldId]);
+    if (!existing.length) {
+      return res.status(404).json({ success: false, message: 'Workforce column not found' });
+    }
+
+    const cur = existing[0];
+    const isNameCol = cur.builtin_key === 'name';
+    const nextType = isNameCol
+      ? 'text'
+      : (fieldType && VALID_TYPES.includes(fieldType) ? fieldType : cur.field_type);
+
+    const nextOptions = options !== undefined
+      ? (nextType === 'select' && Array.isArray(options)
+          ? options.map((o) => String(o).trim()).filter(Boolean)
+          : [])
+      : (nextType === 'select' ? cur.options : []);
+
+    let nextFormula = cur.formula;
+    if (nextType !== 'formula') {
+      nextFormula = null;
+    } else if (formula !== undefined) {
+      nextFormula = sanitizeFormula(formula);
+      if (!nextFormula) {
+        return res.status(400).json({ success: false, message: 'Provide a valid formula expression or select two columns' });
+      }
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE crew_fields
+       SET name        = $1,
+           field_type  = $2,
+           options     = $3::jsonb,
+           formula     = $4::jsonb,
+           is_required = $5
+       WHERE id = $6
+       RETURNING *`,
+      [
+        name !== undefined && name.trim() ? name.trim() : cur.name,
+        nextType,
+        JSON.stringify(nextOptions),
+        nextFormula ? JSON.stringify(nextFormula) : null,
+        isNameCol ? true : (nextType === 'formula' ? false : (isRequired !== undefined ? Boolean(isRequired) : cur.is_required)),
+        fieldId,
+      ]
+    );
+
+    res.json({ success: true, data: toCrewField(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// PUT /api/crew/fields/reorder
+export const reorderCrewFields = async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { fieldIds } = req.body;
+    if (!Array.isArray(fieldIds) || fieldIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'fieldIds array is required' });
+    }
+    await client.query('BEGIN');
+    for (let i = 0; i < fieldIds.length; i++) {
+      await client.query(
+        'UPDATE crew_fields SET sort_order = $1 WHERE id = $2',
+        [i, Number(fieldIds[i])]
+      );
+    }
+    const { rows } = await client.query('SELECT * FROM crew_fields ORDER BY sort_order ASC, id ASC');
+    await client.query('COMMIT');
+    res.json({ success: true, data: rows.map(toCrewField) });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client.release();
+  }
+};
+
+// DELETE /api/crew/fields/:fieldId
+export const deleteCrewField = async (req, res, next) => {
+  try {
+    const { fieldId } = req.params;
+    const { rows: existing } = await pool.query('SELECT * FROM crew_fields WHERE id = $1', [fieldId]);
+    if (!existing.length) {
+      return res.status(404).json({ success: false, message: 'Workforce column not found' });
+    }
+    if (existing[0].builtin_key === 'name') {
+      return res.status(400).json({ success: false, message: 'Person Name column is required and cannot be deleted' });
+    }
+    await pool.query('DELETE FROM crew_fields WHERE id = $1', [fieldId]);
+    res.json({ success: true, message: 'Column deleted' });
+  } catch (err) {
+    next(err);
   }
 };
