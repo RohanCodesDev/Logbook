@@ -28,6 +28,7 @@ export default function RecordFormModal({
   initialRecord = null,
   defaultEntryDate = null,
   modelFieldId = null,
+  modelOptions = [],
   defaultModelValue = '',
   onSubmit,
   onDuplicate,
@@ -39,6 +40,7 @@ export default function RecordFormModal({
 
   const [entryDate, setEntryDate]         = useState(getTodayYmd())
   const [values, setValues]               = useState({})
+  const [rowModel, setRowModel]           = useState('')
   const [editingFormulaIds, setEditingFormulaIds] = useState({})
   const [submitting, setSubmitting]       = useState(false)
   const [addNextSuccess, setAddNextSuccess] = useState(false)
@@ -84,12 +86,17 @@ export default function RecordFormModal({
       }
     }
     setEditingFormulaIds(activeOverrides)
+    setRowModel(
+      initialRecord
+        ? (initialRecord.data?.__model || '')
+        : (defaultModelValue || '')
+    )
     setEntryDate(
       initialRecord
         ? getRecordDateKey(initialRecord, fields)
         : (defaultEntryDate || getTodayYmd())
     )
-  }, [open, initialRecord, defaultEntryDate, section?.id])
+  }, [open, initialRecord, defaultEntryDate, defaultModelValue, section?.id])
 
   const handleChange = (fieldId, val) => {
     setValues((prev) => ({ ...prev, [String(fieldId)]: val }))
@@ -144,6 +151,9 @@ export default function RecordFormModal({
       } else {
         cleanData[key] = raw
       }
+    }
+    if (!modelFieldId && rowModel.trim()) {
+      cleanData.__model = rowModel.trim()
     }
     return cleanData
   }
@@ -250,6 +260,20 @@ export default function RecordFormModal({
             onChange={(e) => setEntryDate(e.target.value)}
           />
         </div>
+
+        {!modelFieldId && modelOptions.length > 0 && (
+          <InputField label="Model (Optional)">
+            <AnimatedDropdown
+              placeholder="All / Unassigned"
+              value={rowModel}
+              onChange={setRowModel}
+              options={[
+                { value: '', label: '— No Model —' },
+                ...modelOptions.map((m) => ({ value: m, label: m })),
+              ]}
+            />
+          </InputField>
+        )}
 
         <div className="space-y-3.5">
           {fields.map((f, idx) => {

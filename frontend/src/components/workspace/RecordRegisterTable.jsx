@@ -506,6 +506,8 @@ function ColumnHeaderCell({
   records = [],
   index,
   totalCount,
+  canMoveLeft = false,
+  canMoveRight = false,
   displayLabel,
   activeSort,
   hasFilter,
@@ -616,59 +618,63 @@ function ColumnHeaderCell({
           <span>Filter Column</span>
         </AnimatedMenuItem>
 
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
+        {!field.isVirtualModel && (
+          <>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
 
-        {(field.fieldType === 'formula' || field.fieldType === 'number' || field.fieldType === 'currency' || field.fieldType === 'text') && (
-          <AnimatedMenuItem
-            onClick={() => onEditField(field.id, true)}
-            className="text-[#C97814] hover:bg-[#FEF6E9]"
-          >
-            <Calculator className="w-3.5 h-3.5 text-[#E08A1E]" />
-            <span>{field.fieldType === 'formula' ? 'Edit Column Formula' : 'Set Column Formula'}</span>
-          </AnimatedMenuItem>
+            {(field.fieldType === 'formula' || field.fieldType === 'number' || field.fieldType === 'currency' || field.fieldType === 'text') && (
+              <AnimatedMenuItem
+                onClick={() => onEditField(field.id, true)}
+                className="text-[#C97814] hover:bg-[#FEF6E9]"
+              >
+                <Calculator className="w-3.5 h-3.5 text-[#E08A1E]" />
+                <span>{field.fieldType === 'formula' ? 'Edit Column Formula' : 'Set Column Formula'}</span>
+              </AnimatedMenuItem>
+            )}
+
+            <AnimatedMenuItem
+              onClick={() => onEditField(field.id, false)}
+              className="text-slate-700 hover:bg-[var(--bg-input)]"
+            >
+              <Pencil className="w-3.5 h-3.5 text-slate-400" />
+              <span>Edit Column</span>
+            </AnimatedMenuItem>
+
+            {canMoveLeft && (
+              <AnimatedMenuItem
+                onClick={() => onMoveField(index, -1)}
+                className="text-slate-700 hover:bg-[var(--bg-input)]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
+                <span>Move Left</span>
+              </AnimatedMenuItem>
+            )}
+
+            {canMoveRight && (
+              <AnimatedMenuItem
+                onClick={() => onMoveField(index, 1)}
+                className="text-slate-700 hover:bg-[var(--bg-input)]"
+              >
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                <span>Move Right</span>
+              </AnimatedMenuItem>
+            )}
+
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <AnimatedMenuItem
+              onClick={() => {
+                if (window.confirm(`Delete column "${field.name}"? Data in this column will be removed.`)) {
+                  onDeleteField(field.id)
+                }
+              }}
+              className="text-red-600 hover:bg-red-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete Column</span>
+            </AnimatedMenuItem>
+          </>
         )}
-
-        <AnimatedMenuItem
-          onClick={() => onEditField(field.id, false)}
-          className="text-slate-700 hover:bg-[var(--bg-input)]"
-        >
-          <Pencil className="w-3.5 h-3.5 text-slate-400" />
-          <span>Edit Column</span>
-        </AnimatedMenuItem>
-
-        {index > 0 && (
-          <AnimatedMenuItem
-            onClick={() => onMoveField(index, -1)}
-            className="text-slate-700 hover:bg-[var(--bg-input)]"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
-            <span>Move Left</span>
-          </AnimatedMenuItem>
-        )}
-
-        {index < totalCount - 1 && (
-          <AnimatedMenuItem
-            onClick={() => onMoveField(index, 1)}
-            className="text-slate-700 hover:bg-[var(--bg-input)]"
-          >
-            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-            <span>Move Right</span>
-          </AnimatedMenuItem>
-        )}
-
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
-
-        <AnimatedMenuItem
-          onClick={() => {
-            if (window.confirm(`Delete column "${field.name}"? Data in this column will be removed.`)) {
-              onDeleteField(field.id)
-            }
-          }}
-          className="text-red-600 hover:bg-red-50"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Delete Column</span>
-        </AnimatedMenuItem>
       </AnimatedPortalMenu>
     </th>
   )
@@ -888,7 +894,8 @@ function BlankEntryRow({
     () => fields.filter((f) => f.fieldType !== 'formula'),
     [fields]
   )
-  const firstEditableFieldId = editableFields[0]?.id ?? null
+  const firstEditableFieldId =
+    editableFields.find((f) => !f.isVirtualModel)?.id ?? editableFields[0]?.id ?? null
 
   useEffect(() => {
     if (!activeFieldId) return
@@ -1379,8 +1386,9 @@ function MobileEntryCard({
   const amountInputRef = useRef(null)
 
   const headlineField =
-    fields.find((f) => f.fieldType === 'text' && !CURRENCY_NAME_RE.test(f.name)) ||
-    fields.find((f) => f.fieldType === 'select') ||
+    fields.find((f) => !f.isVirtualModel && f.fieldType === 'text' && !CURRENCY_NAME_RE.test(f.name)) ||
+    fields.find((f) => !f.isVirtualModel && f.fieldType === 'select') ||
+    fields.find((f) => !f.isVirtualModel) ||
     fields[0]
 
   const amountField =
@@ -1568,6 +1576,8 @@ export default function RecordRegisterTable({
   section,
   records,
   loading,
+  modelSelector = null,
+  virtualModelField = null,
   modelPrefill = null,
   onAddEntry,
   onEditEntry,
@@ -1637,7 +1647,11 @@ export default function RecordRegisterTable({
 
   useEffect(() => clearLongPress, [clearLongPress])
 
-  const fields = section?.fields || []
+  const rawFields = section?.fields || []
+  const fields = useMemo(
+    () => (virtualModelField ? [virtualModelField, ...rawFields] : rawFields),
+    [virtualModelField, rawFields]
+  )
   const effectiveView = viewModeOverride || (isMobileViewport ? 'cards' : 'grid')
   const displayLabels = useMemo(() => buildDisplayLabels(fields), [fields])
 
@@ -1716,9 +1730,11 @@ export default function RecordRegisterTable({
   }, [checkTableScroll, visibleFields.length, processedRecords.length, effectiveView])
 
   const handleCellChange = (record, fieldId, nextVal) => {
-    const updatedData = {
-      ...(record.data || {}),
-      [String(fieldId)]: nextVal,
+    const updatedData = { ...(record.data || {}) }
+    if (String(fieldId) === '__model' && !nextVal) {
+      delete updatedData.__model
+    } else {
+      updatedData[String(fieldId)] = nextVal
     }
     onInlineUpdateRecord(record.id, updatedData)
   }
@@ -1744,13 +1760,13 @@ export default function RecordRegisterTable({
     if (!onReorderFields) return
     const targetField = visibleFields[visibleIdx]
     const swapField = visibleFields[visibleIdx + delta]
-    if (!targetField || !swapField) return
+    if (!targetField || !swapField || targetField.isVirtualModel || swapField.isVirtualModel) return
 
-    const idxA = fields.findIndex((f) => f.id === targetField.id)
-    const idxB = fields.findIndex((f) => f.id === swapField.id)
+    const idxA = rawFields.findIndex((f) => f.id === targetField.id)
+    const idxB = rawFields.findIndex((f) => f.id === swapField.id)
     if (idxA === -1 || idxB === -1) return
 
-    const ordered = [...fields]
+    const ordered = [...rawFields]
     const tmp = ordered[idxA]
     ordered[idxA] = ordered[idxB]
     ordered[idxB] = tmp
@@ -1937,35 +1953,43 @@ export default function RecordRegisterTable({
         </div>
       </div>
 
-      {/* ─── Single Clean Toolbar Row (Search Left + Dock Toolbar Right) ─── */}
-      <div className="no-print flex items-center justify-between gap-2.5 px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]">
-        {fields.length > 0 && records.length > 0 ? (
-          <div className="relative flex items-center flex-1 sm:max-w-xs min-w-0">
-            <Search className="absolute left-3 w-4 h-4 text-slate-400 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={`Search ${section.name}...`}
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-[var(--bg-input)] text-sm text-[var(--text-primary)] placeholder-slate-400 border border-transparent focus:outline-none focus:ring-2 focus:ring-[#E08A1E] focus:bg-[var(--bg-card)] transition-all"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 p-0.5 rounded-full text-slate-400 hover:text-slate-700"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 min-w-0">
-            <FileSpreadsheet className="w-4 h-4 text-[#E08A1E] flex-shrink-0" />
-            <span className="text-sm font-bold text-[var(--text-primary)] truncate">{section.name}</span>
-          </div>
-        )}
+      {/* ─── Single Clean Toolbar Row (Search + Model Dropdown Left + Dock Toolbar Right) ─── */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+          {fields.length > 0 && records.length > 0 ? (
+            <div className="relative flex items-center flex-1 sm:flex-initial sm:w-64 min-w-[160px]">
+              <Search className="absolute left-3 w-4 h-4 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={`Search ${section.name}...`}
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-[var(--bg-input)] text-sm text-[var(--text-primary)] placeholder-slate-400 border border-transparent focus:outline-none focus:ring-2 focus:ring-[#E08A1E] focus:bg-[var(--bg-card)] transition-all"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 p-0.5 rounded-full text-slate-400 hover:text-slate-700"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <FileSpreadsheet className="w-4 h-4 text-[#E08A1E] flex-shrink-0" />
+              <span className="text-sm font-bold text-[var(--text-primary)] truncate">{section.name}</span>
+            </div>
+          )}
+
+          {modelSelector && (
+            <div className="flex-shrink-0">
+              {modelSelector}
+            </div>
+          )}
+        </div>
 
         {/* Right: Apple-style Framer Motion Dock Toolbar */}
         <div className="flex-shrink-0">
@@ -2346,7 +2370,7 @@ export default function RecordRegisterTable({
       )}
 
       {/* ─── Content Body ───────────────────────────────────────────── */}
-      {fields.length === 0 ? (
+      {rawFields.length === 0 ? (
         <EmptyState
           icon={TableIcon}
           title={`No columns in ${section.name} yet`}
@@ -2534,6 +2558,8 @@ export default function RecordRegisterTable({
                             records={records}
                             index={idx}
                             totalCount={visibleFields.length}
+                            canMoveLeft={idx > 0 && !visibleFields[idx - 1]?.isVirtualModel}
+                            canMoveRight={idx < visibleFields.length - 1 && !visibleFields[idx + 1]?.isVirtualModel}
                             displayLabel={displayLabels[f.id]}
                             activeSort={activeSort}
                             hasFilter={hasFilter}
@@ -2556,7 +2582,7 @@ export default function RecordRegisterTable({
                       <th className="no-print px-2 py-2 w-16 sm:w-20 text-right whitespace-nowrap">
                         <PinnedAddColumnButton
                           isOpen={addingColumn}
-                          existingCount={fields.length}
+                          existingCount={rawFields.length}
                           onOpen={openQuickAddColumn}
                           onCancel={() => setAddingColumn(false)}
                           onCreateColumn={(payload) => onAddColumn?.(payload)}
@@ -2863,7 +2889,7 @@ export default function RecordRegisterTable({
         sectionName={section?.name || ''}
         records={processedRecords}
         totalRecordsCount={records.length}
-        fields={fields}
+        fields={rawFields}
         displayLabels={displayLabels}
       />
 

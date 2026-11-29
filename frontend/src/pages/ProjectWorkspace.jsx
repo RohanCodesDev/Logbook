@@ -28,7 +28,7 @@ import { invalidateQueryCache } from '../utils/queryCache'
 
 const FLEET_SHEET_RE = /\b(machines?|machinery|equipments?|hyvas?|tippers?|dumpers?|vehicles?|trucks?|excavators?|loaders?|cranes?|rollers?|jcb|fleet)\b/i
 const HYVA_SHEET_RE = /\b(hyvas?|tippers?|dumpers?|trucks?)\b/i
-const MODEL_FIELD_RE = /\b(model|machine|hyva|vehicle|equipment|tipper|dumper|truck)\b/i
+const MODEL_FIELD_RE = /\b(model|models|machine|machines|hyva|hyvas|vehicle|vehicles|equipment|tipper|dumper|truck|asset|rig)\b/i
 
 /**
  * ProjectWorkspace — Independent workspace for a single project.
@@ -82,10 +82,11 @@ export default function ProjectWorkspace() {
     if (!activeSection) return false
     return (
       FLEET_SHEET_RE.test(activeSection.name || '') ||
-      (activeSection.models?.length || 0) > 0 ||
       Boolean(modelField)
     )
   }, [activeSection, modelField])
+
+  const hasModelSelector = Boolean(activeSection)
 
   const getRecordModelValue = useCallback((rec) => {
     if (!rec?.data) return ''
@@ -128,13 +129,13 @@ export default function ProjectWorkspace() {
   }, [activeSection?.models, modelField?.options, records, getRecordModelValue])
 
   const filteredRecordsByModel = useMemo(() => {
-    if (!selectedModel || !isFleetSheet) return records
+    if (!selectedModel || !hasModelSelector) return records
     const targetLower = selectedModel.toLowerCase()
     return records.filter((rec) => getRecordModelValue(rec).toLowerCase() === targetLower)
-  }, [records, selectedModel, isFleetSheet, getRecordModelValue])
+  }, [records, selectedModel, hasModelSelector, getRecordModelValue])
 
   const attachSelectedModel = useCallback((rawData = {}) => {
-    if (!selectedModel || !isFleetSheet) return rawData
+    if (!selectedModel || !hasModelSelector) return rawData
     const next = { ...rawData }
     if (modelField) {
       const key = String(modelField.id)
@@ -145,7 +146,7 @@ export default function ProjectWorkspace() {
       next.__model = selectedModel
     }
     return next
-  }, [selectedModel, isFleetSheet, modelField])
+  }, [selectedModel, hasModelSelector, modelField])
 
   useEffect(() => {
     setSelectedModel('')
@@ -699,19 +700,6 @@ export default function ProjectWorkspace() {
               activeFleetModelCount={isFleetSheet ? modelOptions.length : null}
               onSelect={(secId) => setActiveId(secId)}
               onAddSection={() => { setEditingSection(null); setSectionModalOpen(true) }}
-              rightSlot={
-                isFleetSheet ? (
-                  <ModelSelectorDropdown
-                    isHyva={isHyvaSheet}
-                    selectedModel={selectedModel}
-                    models={modelOptions}
-                    countsByModel={countsByModel}
-                    onSelectModel={setSelectedModel}
-                    onAddModel={handleAddSectionModel}
-                    onRemoveModel={handleRemoveSectionModel}
-                  />
-                ) : null
-              }
             />
           </div>
 
@@ -727,8 +715,34 @@ export default function ProjectWorkspace() {
                 section={activeSection}
                 records={filteredRecordsByModel}
                 loading={loadingRecords}
+                modelSelector={
+                  hasModelSelector ? (
+                    <ModelSelectorDropdown
+                      isFleet={isFleetSheet}
+                      isHyva={isHyvaSheet}
+                      selectedModel={selectedModel}
+                      models={modelOptions}
+                      countsByModel={countsByModel}
+                      onSelectModel={setSelectedModel}
+                      onAddModel={handleAddSectionModel}
+                      onRemoveModel={handleRemoveSectionModel}
+                    />
+                  ) : null
+                }
+                virtualModelField={
+                  hasModelSelector && !selectedModel && !modelField && modelOptions.length > 0
+                    ? {
+                        id: '__model',
+                        name: isHyvaSheet ? 'Hyva / Model' : 'Model',
+                        fieldType: 'select',
+                        options: modelOptions,
+                        isVirtualModel: true,
+                        isRequired: false,
+                      }
+                    : null
+                }
                 modelPrefill={
-                  isFleetSheet && selectedModel
+                  hasModelSelector && selectedModel
                     ? { fieldId: modelField?.id || null, value: selectedModel }
                     : null
                 }
@@ -810,7 +824,8 @@ export default function ProjectWorkspace() {
         initialRecord={editingRecord}
         defaultEntryDate={defaultEntryDate}
         modelFieldId={modelField?.id || null}
-        defaultModelValue={isFleetSheet ? selectedModel : ''}
+        modelOptions={modelOptions}
+        defaultModelValue={hasModelSelector ? selectedModel : ''}
         onSubmit={handleSaveRecord}
         onDuplicate={(data, entryDate) => handleDuplicateRecord(data, entryDate)}
         onDelete={(rec) => {

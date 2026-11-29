@@ -19,7 +19,7 @@ export default function SectionTabs({
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
         {sections.map((sec) => {
           const isActive = sec.id === activeSectionId
-          const isFleet = FLEET_SHEET_RE.test(sec.name || '') || (sec.models?.length || 0) > 0
+          const isFleet = FLEET_SHEET_RE.test(sec.name || '')
           const badgeCount = isFleet
             ? (isActive && activeFleetModelCount !== null ? activeFleetModelCount : (sec.modelCount ?? sec.models?.length ?? 0))
             : (sec.recordCount ?? 0)

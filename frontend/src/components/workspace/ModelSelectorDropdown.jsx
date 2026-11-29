@@ -1,13 +1,42 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronDown, Check, Search, Plus, X, Truck, Wrench } from 'lucide-react'
+import { ChevronDown, Check, Search, Plus, X, Truck, Wrench, Layers } from 'lucide-react'
+
+function getSelectorLabels(isFleet = false, isHyva = false) {
+  if (isHyva) {
+    return {
+      Icon: Truck,
+      allLabel: 'All Hyvas',
+      singular: 'Hyva / Model',
+      singleLower: 'hyva',
+      pluralLower: 'hyvas',
+    }
+  }
+  if (isFleet) {
+    return {
+      Icon: Wrench,
+      allLabel: 'All Machines',
+      singular: 'Model',
+      singleLower: 'machine',
+      pluralLower: 'machines',
+    }
+  }
+  return {
+    Icon: Layers,
+    allLabel: 'All Models',
+    singular: 'Model',
+    singleLower: 'model',
+    pluralLower: 'models',
+  }
+}
 
 /**
  * ModelSelectorDropdown — Searchable portal dropdown placed at the top-right
- * of the sheet tabs row for filtering & adding Machine / Hyva models inside a single sheet.
+ * of the sheet tabs row for filtering & adding sub-models inside any sheet.
  */
 export default function ModelSelectorDropdown({
+  isFleet = false,
   isHyva = false,
   selectedModel = '',
   models = [],
@@ -26,16 +55,16 @@ export default function ModelSelectorDropdown({
   const menuRef = useRef(null)
   const searchInputRef = useRef(null)
 
-  const Icon = isHyva ? Truck : Wrench
-  const allLabel = isHyva ? 'All Hyvas' : 'All Machines'
-  const nounSingular = isHyva ? 'Hyva / Model' : 'Model'
+  const { Icon, allLabel, singular: nounSingular, singleLower, pluralLower } = getSelectorLabels(
+    isFleet,
+    isHyva
+  )
 
   const computePos = () => {
     const rect = triggerRef.current?.getBoundingClientRect()
     if (!rect) return null
     const width = 276
-    const rawLeft = rect.right - width
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8))
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
     const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 80))
     return { top, left, width }
   }
@@ -140,7 +169,7 @@ export default function ModelSelectorDropdown({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -4, scale: 0.98 }}
                 transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                style={{ top: pos.top, left: pos.left, width: pos.width, transformOrigin: 'top right' }}
+                style={{ top: pos.top, left: pos.left, width: pos.width, transformOrigin: 'top left' }}
                 className="fixed z-[9999] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
               >
                 {/* Search box for 20-30+ models */}
@@ -152,7 +181,7 @@ export default function ModelSelectorDropdown({
                       type="text"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder={`Search ${models.length} ${isHyva ? 'hyvas' : 'models'}...`}
+                      placeholder={`Search ${models.length} ${pluralLower}...`}
                       className="w-full h-8 pl-8 pr-7 rounded-lg bg-white border border-[var(--border-subtle)] text-xs text-zinc-900 placeholder:text-slate-400 focus:outline-none focus:border-[#E08A1E]"
                     />
                     {query && (
@@ -187,7 +216,7 @@ export default function ModelSelectorDropdown({
                         <span>{allLabel}</span>
                       </span>
                       <span className="text-[11px] tabular-nums text-zinc-500">
-                        {models.length} {isHyva ? (models.length === 1 ? 'hyva' : 'hyvas') : (models.length === 1 ? 'machine' : 'machines')}
+                        {models.length} {models.length === 1 ? singleLower : pluralLower}
                       </span>
                     </button>
                   )}
@@ -195,7 +224,7 @@ export default function ModelSelectorDropdown({
                   {filteredModels.length === 0 ? (
                     <div className="px-3.5 py-4 text-center text-xs text-slate-400">
                       {models.length === 0
-                        ? `No ${isHyva ? 'hyvas' : 'models'} added yet.`
+                        ? `No ${pluralLower} added yet.`
                         : `No match for "${query}"`}
                     </div>
                   ) : (
