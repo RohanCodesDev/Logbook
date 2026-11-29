@@ -729,6 +729,7 @@ export default function CrewDirectory() {
             }}
             onImportCsv={handleImportCsv}
             onAddColumn={handleAddField}
+            onUpdateField={handleUpdateField}
             onDeleteField={handleDeleteField}
             onReorderFields={handleReorderFields}
             onCustomizeFields={(fieldId = null, formulaMode = false) => {

@@ -3,7 +3,7 @@ import {
   Trash2, Search, Download, Plus, Pencil, Copy, Check, Maximize2,
   CheckCircle2, Minus, Loader2, SlidersHorizontal,
   Table as TableIcon, LayoutList, IndianRupee, Hash, Calendar, Type, List, CheckSquare,
-  Calculator, Sigma, ArrowUpDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
+  Calculator, Sigma, ArrowUpDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, RotateCcw,
   Filter, X, MoreVertical, FileSpreadsheet, Eye, ChevronDown, ChevronRight, Upload, Printer, Phone
 } from 'lucide-react'
 import Button from '../ui/Button'
@@ -525,6 +525,7 @@ function ColumnHeaderCell({
   onOpenSortModal,
   onOpenFilterForColumn,
   onEditField,
+  onResetFormula,
   onMoveField,
   onDeleteField,
 }) {
@@ -592,7 +593,7 @@ function ColumnHeaderCell({
         onClose={() => setMenuOpen(false)}
         anchorRef={triggerRef}
         align="right"
-        widthPx={192}
+        widthPx={204}
         className="font-normal normal-case tracking-normal text-left"
         onMenuClick={() => setMenuOpen(false)}
       >
@@ -639,6 +640,16 @@ function ColumnHeaderCell({
               >
                 <Calculator className="w-3.5 h-3.5 text-[#E08A1E]" />
                 <span>{field.fieldType === 'formula' ? 'Edit Column Formula' : 'Set Column Formula'}</span>
+              </AnimatedMenuItem>
+            )}
+
+            {field.fieldType === 'formula' && onResetFormula && (
+              <AnimatedMenuItem
+                onClick={() => onResetFormula(field)}
+                className="text-slate-700 hover:bg-[#FEF6E9] hover:text-[#C97814]"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                <span>Reset Column Formula</span>
               </AnimatedMenuItem>
             )}
 
@@ -1616,6 +1627,7 @@ export default function RecordRegisterTable({
   onBulkUpdateEntryDate,
   onImportCsv,
   onAddColumn,
+  onUpdateField,
   onDeleteField,
   onReorderFields,
   onCustomizeFields,
@@ -1799,6 +1811,22 @@ export default function RecordRegisterTable({
     ordered[idxA] = ordered[idxB]
     ordered[idxB] = tmp
     await onReorderFields(ordered.map((f) => f.id))
+  }
+
+  const handleResetFieldFormula = async (field) => {
+    if (!onUpdateField || !field || field.fieldType !== 'formula') return
+    const isCurrency =
+      field.builtinKey === 'wage_rate' ||
+      field.formula?.format === 'currency' ||
+      CURRENCY_NAME_RE.test(field.name || '') ||
+      hasCurrencyMarker(field.name)
+    await onUpdateField(field.id, {
+      name: field.name,
+      fieldType: isCurrency ? 'currency' : 'number',
+      options: [],
+      formula: null,
+      isRequired: Boolean(field.isRequired),
+    })
   }
 
   const handleExportCsv = () => {
@@ -2618,6 +2646,7 @@ export default function RecordRegisterTable({
                               setFilterModalOpen(true)
                             }}
                             onEditField={(fid, formulaMode = false) => onCustomizeFields(fid, formulaMode)}
+                            onResetFormula={onUpdateField ? handleResetFieldFormula : null}
                             onMoveField={handleMoveField}
                             onDeleteField={onDeleteField}
                           />

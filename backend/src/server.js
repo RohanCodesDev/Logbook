@@ -5,7 +5,6 @@ import dotenv from 'dotenv';
 
 import pool from './db/index.js';
 import healthRouter from './routes/health.js';
-import logsRouter from './routes/logs.js';
 import projectsRouter from './routes/projects.js';
 import sectionsRouter from './routes/sections.js';
 import fieldsRouter from './routes/fields.js';
@@ -61,7 +60,6 @@ app.get('/', (req, res) => {
 
 // API Routes
 app.use('/api/health',    healthRouter);
-app.use('/api/logs',      logsRouter);
 app.use('/api/projects',  projectsRouter);
 app.use('/api/sections',  sectionsRouter);
 app.use('/api/fields',    fieldsRouter);
